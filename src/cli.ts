@@ -20,6 +20,7 @@ import { argv, exit, stderr, stdout } from "node:process";
 import { Command, Option } from "commander";
 
 import { initIdentity, identityPaths, loadIdentity } from "./ca.js";
+import { maskUrlLogins } from "./redact.js";
 import { listen } from "./server.js";
 import { hashFile, sign, toDatapackageDigest } from "./sign.js";
 import { parseDatapackageDigest, parseSignedData } from "./signed-data.js";
@@ -297,16 +298,12 @@ for (const sub of program.commands) sub.exitOverride();
 /**
  * What a failure leaves on stderr: the error's own message, prefixed.
  *
- * URL credentials are masked: `--tsa-url https://user:pass@host/` is a way
- * people hand a timestamp authority its login, fetch refuses such a URL with a
- * message that quotes it whole, and sign.ts names the URL in its own messages
- * too. Nothing else that reaches here carries a secret — openssl reports key
- * files by path, never by content.
+ * The messages that name a URL already mask it where they are made
+ * (src/redact.ts); masking logins once more here covers a message that quotes
+ * a URL some other way.
  */
-const failureLine = (err: unknown): string => {
-  const message = err instanceof Error ? err.message : String(err);
-  return `wacz-signer: ${message.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s@]*@/gi, "$1***@")}\n`;
-};
+const failureLine = (err: unknown): string =>
+  `wacz-signer: ${maskUrlLogins(err instanceof Error ? err.message : String(err))}\n`;
 
 try {
   await program.parseAsync(argv);

@@ -266,14 +266,12 @@ describe("argument parsing the hand-rolled version got wrong", () => {
     // sign.ts names the authority's URL too — both would print the password.
     const run = await signer(
       "sign", "--dir", join(dir, "id"), "--hash", `sha256:${"0".repeat(64)}`,
-      "--tsa-url", "http://tsa-user:s3cret-pass@127.0.0.1:1/",
+      "--tsa-url", "http://tsa-user:s3cret@pass@127.0.0.1:1/",
     );
 
     expect(run.code).toBe(2);
-    expect(run.stderr).toContain("timestamp authority");
-    expect(run.stderr).toContain("http://***@127.0.0.1:1/");
-    expect(run.stderr).not.toContain("s3cret-pass");
-    expect(run.stderr).not.toContain("tsa-user");
+    expect(run.stderr).toContain("the timestamp authority at http://127.0.0.1:1/ ");
+    for (const secret of ["tsa-user", "s3cret", "pass@"]) expect(run.stderr).not.toContain(secret);
   }, 60_000);
 
   it("leaves commander's own complaint as the only one", async () => {

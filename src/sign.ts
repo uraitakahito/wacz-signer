@@ -20,6 +20,7 @@ import { SOFTWARE } from "./version.js";
 import { identityPaths, type Identity } from "./ca.js";
 import { Openssl, withTempDir, writeExact } from "./openssl.js";
 import { splitPemChain, type SignedData } from "./signed-data.js";
+import { displayUrl, maskUrlLogins } from "./redact.js";
 
 /**
  * The timestamp could not be obtained — for reasons on this side of the call.
@@ -128,11 +129,15 @@ async function requestTimestamp(
   // Every other step prints the command that produced it, so that a reader can
   // repeat the whole thing by hand rather than trusting this tool. The step
   // stopped being an openssl invocation; it should not stop being repeatable.
+  // So the URL goes in whole, login and query too: --explain is asked for, and
+  // a masked URL could not be pasted back. The error messages below mask it.
   onCommand?.(
     `curl -sS -H "Content-Type: application/timestamp-query" \\\n` +
       `     --data-binary @ts.tsq ${tsaUrl} -o ts.tsr`,
   );
 
+  // Messages name the authority by this, never by tsaUrl itself (src/redact.ts).
+  const shown = displayUrl(tsaUrl);
   let res: Response;
   try {
     res = await fetch(tsaUrl, {
@@ -144,16 +149,17 @@ async function requestTimestamp(
     // Not reachable at all: wrong host, nothing listening, DNS gone. The
     // original message says which, and it is worth keeping — "fetch failed"
     // on its own has sent more than one person looking at the wrong service.
+    // fetch's own message can quote the URL whole — it refuses one with a
+    // login in it by saying exactly which.
+    const reason = (cause instanceof Error ? cause.message : String(cause)).replaceAll(tsaUrl, shown);
     throw new TimestampUnavailableError(
-      `the timestamp authority at ${tsaUrl} could not be reached: ${
-        cause instanceof Error ? cause.message : String(cause)
-      }`,
+      `the timestamp authority at ${shown} could not be reached: ${maskUrlLogins(reason)}`,
       { cause },
     );
   }
   if (!res.ok) {
     throw new TimestampUnavailableError(
-      `the timestamp authority at ${tsaUrl} answered ${String(res.status)}`,
+      `the timestamp authority at ${shown} answered ${String(res.status)}`,
     );
   }
 
@@ -180,7 +186,7 @@ async function requestTimestamp(
   // root, so a lone leaf ends up checked against itself.
   if (chain.length < 2) {
     throw new TimestampUnavailableError(
-      `the timestamp authority at ${tsaUrl} returned ${String(chain.length)} certificate(s) ` +
+      `the timestamp authority at ${shown} returned ${String(chain.length)} certificate(s) ` +
         `in its token; a chain needs the leaf and the root that issued it`,
     );
   }
