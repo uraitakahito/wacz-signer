@@ -27,35 +27,44 @@ export const maskUrlLogins = (text: string): string =>
 
 /**
  * A URL as a message should show it: origin and path, without the login or
- * the query. One that does not parse is cut at its query or fragment and has
- * its login masked — "does not parse" says nothing about what it carries.
+ * the query.
+ *
+ * One that does not parse is masked from `scheme://` to its *last* `@`, across
+ * any `?`, `#` or `/` on the way, and only then cut at its query or fragment.
+ * A raw `?`, `#` or `/` in a password is often why it does not parse — the
+ * parser ends the authority there and reads the password as a port — so where
+ * the authority ends cannot be trusted, and cutting first would cut the `@`
+ * away and leave the login showing. Masking too much costs nothing here.
  */
 export function displayUrl(url: string): string {
   try {
     const u = new URL(url);
     return `${u.origin}${u.pathname}`;
   } catch {
-    return maskUrlLogins(url.replace(/[?#][\s\S]*$/, ""));
+    return url
+      .replace(/^([a-z][a-z0-9+.-]*:\/\/)[\s\S]*@/i, "$1***@")
+      .replace(/[?#][\s\S]*$/, "");
   }
 }
 
 /**
  * A text that may quote `url`, with each quotation replaced by displayUrl.
  *
- * Both spellings are looked for: the URL as given, and as the URL parser
- * writes it back (a `/` added after the host, a scheme lowercased), since
- * errors from fetch quote one or the other. Logins left over in any other form
- * are masked last.
+ * Both spellings are looked for: the URL as the parser writes it back (a `/`
+ * added after the host, a scheme lowercased) and as given, since errors from
+ * fetch quote one or the other. The parser's goes first: it is the longer when
+ * they differ, and the given one, matched first, would leave its tail behind.
+ * Logins left over in any other form are masked last.
  */
 export function scrubText(text: string, url: string): string {
   const shown = displayUrl(url);
-  let out = text.replaceAll(url, shown);
+  let out = text;
   try {
     out = out.replaceAll(new URL(url).href, shown);
   } catch {
     // Not a URL: only the spelling as given can occur.
   }
-  return maskUrlLogins(out);
+  return maskUrlLogins(out.replaceAll(url, shown));
 }
 
 /** How far down a cause chain to copy. Real chains from fetch are two deep. */
@@ -66,18 +75,30 @@ const MAX_CAUSES = 8;
  *
  * What a caller gets as `cause` is printed whole by `console.error` and by
  * most loggers — messages, stacks and nested causes — so the original objects
- * cannot be handed on: fetch's quote the URL as given. The copy keeps what a
- * caller would branch on, `name` and a string `code` (ECONNREFUSED and the
- * like), and its stack starts here rather than inside fetch.
+ * cannot be handed on: fetch's quote the URL as given.
+ *
+ * The copy is a plain Error (an AggregateError stays one, with its `errors`
+ * copied the same way, since its message is empty and its reasons are there).
+ * It keeps `message`, `name` and a string `code` (ECONNREFUSED and the like),
+ * and nothing else: `instanceof TypeError`, `errno`, `address` and the other
+ * fields are gone, and its stack starts here rather than inside fetch. The
+ * reason a person reads — "connect ECONNREFUSED 127.0.0.1:5999" — is in the
+ * messages down the chain.
  */
 export function scrubError(err: unknown, url: string, depth = 0): Error {
   const source = err instanceof Error ? err : undefined;
   const message = scrubText(source?.message ?? String(err), url);
+  const deeper = depth < MAX_CAUSES;
   const next = source?.cause;
+  const options = next !== undefined && deeper ? { cause: scrubError(next, url, depth + 1) } : {};
   const copy =
-    next !== undefined && depth < MAX_CAUSES
-      ? new Error(message, { cause: scrubError(next, url, depth + 1) })
-      : new Error(message);
+    source instanceof AggregateError && deeper
+      ? new AggregateError(
+          (source.errors as unknown[]).map((e) => scrubError(e, url, depth + 1)),
+          message,
+          options,
+        )
+      : new Error(message, options);
   if (source !== undefined) copy.name = source.name;
   const code = (source as { code?: unknown } | undefined)?.code;
   if (typeof code === "string") Object.assign(copy, { code });

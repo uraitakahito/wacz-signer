@@ -40,6 +40,18 @@ describe("displayUrl", () => {
   it("cuts the query and masks the login of one that does not parse", () => {
     expect(displayUrl("http://us:pw@[bad/ts?token=s3cret#x")).toBe("http://***@[bad/ts");
   });
+
+  it.each([["?"], ["#"], ["/"]])(
+    "masks a login whose password holds a raw %s, which is why it does not parse",
+    (raw) => {
+      // The parser ends the authority at the raw character and reads "pa" as a
+      // port. Cutting at ? or # first would cut the @ away; a mask that stops
+      // at / would never reach it.
+      expect(displayUrl(`http://tsa-user:pa${raw}ss@127.0.0.1:1/ts?token=s3cret`)).toBe(
+        "http://***@127.0.0.1:1/ts",
+      );
+    },
+  );
 });
 
 describe("scrubText", () => {
@@ -49,6 +61,11 @@ describe("scrubText", () => {
     expect(scrubText(`a ${url} b http://u:pw@127.0.0.1:1/?token=s3cret c`, url)).toBe(
       "a http://127.0.0.1:1/ b http://127.0.0.1:1/ c",
     );
+  });
+
+  it("replaces the parser's longer spelling whole, not its given prefix", () => {
+    const url = "http://u:pw@127.0.0.1:1";
+    expect(scrubText("at http://u:pw@127.0.0.1:1/", url)).toBe("at http://127.0.0.1:1/");
   });
 });
 
@@ -65,11 +82,29 @@ describe("scrubError", () => {
     expect((copy.cause as Error & { code?: string }).code).toBe("ECONNREFUSED");
     expect(inspect(copy, { depth: 20 })).not.toMatch(/s3cret|u:pw/);
   });
+
+  it("keeps an AggregateError's reasons, which are in its errors", () => {
+    // Node's fetch reports a host with several addresses this way: an empty
+    // message, and one error per address tried.
+    const url = "http://u:pw@127.0.0.1:1/ts";
+    const both = new AggregateError(
+      [new Error(`no route via ${url}`), Object.assign(new Error("connect ECONNREFUSED ::1:1"), { code: "ECONNREFUSED" })],
+      "",
+    );
+
+    const copy = scrubError(both, url);
+
+    expect(copy).toBeInstanceOf(AggregateError);
+    const errors = (copy as AggregateError).errors as (Error & { code?: string })[];
+    expect(errors.map((e) => e.message)).toEqual(["no route via http://127.0.0.1:1/ts", "connect ECONNREFUSED ::1:1"]);
+    expect(errors[1]?.code).toBe("ECONNREFUSED");
+    expect(inspect(copy, { depth: 20 })).not.toContain("u:pw");
+  });
 });
 
 /** The secrets every exit is checked for, and a URL carrying all of them. */
-const SECRETS = ["tsa-user", "p@ss", "ss-word", "s3cret-token"];
-const SECRET_URL = "http://tsa-user:p@ss-word@127.0.0.1:1/ts?token=s3cret-token";
+const SECRETS = ["tsa-user", "p@ss", "w0rd", "s3cret-token"];
+const SECRET_URL = "http://tsa-user:p@ss-w0rd@127.0.0.1:1/ts?token=s3cret-token";
 const HASH = `sha256:${"0".repeat(64)}`;
 
 const failure = (promise: Promise<unknown>): Promise<unknown> =>
@@ -98,7 +133,9 @@ describe("sign, against an authority whose URL carries secrets", () => {
   it.each([
     ["a login", SECRET_URL],
     ["a token alone", "http://127.0.0.1:1/ts?token=s3cret-token"],
-    ["no parse", "http://tsa-user:p@ss-word@[bad/ts?token=s3cret-token"],
+    ["no parse", "http://tsa-user:p@ss-w0rd@[bad/ts?token=s3cret-token"],
+    ["a raw ? in the password", "http://tsa-user:w0rd?p@ss@127.0.0.1:1/ts?token=s3cret-token"],
+    ["a raw / in the password", "http://tsa-user:w0rd/p@ss@127.0.0.1:1/ts?token=s3cret-token"],
   ])("keeps %s out of everything the error carries", async (_, tsaUrl) => {
     const error = await failure(sign(identity, { hash: HASH, tsaUrl }));
 
