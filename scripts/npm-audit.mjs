@@ -12,19 +12,9 @@
 // この script が exit 0 になることを確かめて消す。
 import { execFileSync } from "node:child_process";
 
-const IGNORED_GHSAS = [
-  // picomatch: 単一の枝を繰り返す extglob (`+(*)` など) の ReDoS (high)。
-  // 勧告の範囲は <= 4.0.7 で 2 系も含み、直った版はまだ無い (2026-11-18 の時点で npm の
-  // 最新は 4.0.7。直しの PR は micromatch/picomatch の #265〜#273 で未 merge)。上げる先が
-  // 無いので、lockfile の更新でも override でも越えられない。
-  // 要求元は docs-site の astro・@astrojs/internal-helpers・vite・tinyglobby・fdir・anymatch (2.3.2)。
-  // docs は静的な HTML として出る。picomatch が読むパターンは、build の間のこの repo の設定と、
-  // Astro・vite の内部の物だけで、外の入力は入らない。
-  // 外す条件: 勧告に直った版 (first_patched_version) が載ったとき。
-  // `npm update picomatch --prefix docs-site --package-lock-only` で上げ、この行を消しても
-  // この script が exit 0 になれば消す (CAPTURE-483・外すのは CAPTURE-484)。
-  "GHSA-fc5q-39xc-vjpf",
-];
+// 今は無い。GHSA-fc5q-39xc-vjpf (picomatch の ReDoS) を置いていたが、勧告が 2026-11-18 に
+// 取り下げられ (withdrawn)、npm audit が出さなくなったので消した (CAPTURE-484)。
+const IGNORED_GHSAS = [];
 
 const dirs = process.argv.slice(2);
 if (dirs.length === 0) {
