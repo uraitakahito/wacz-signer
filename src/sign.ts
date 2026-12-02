@@ -20,7 +20,7 @@ import { SOFTWARE } from "./version.js";
 import { identityPaths, type Identity } from "./ca.js";
 import { Openssl, withTempDir, writeExact } from "./openssl.js";
 import { splitPemChain, type SignedData } from "./signed-data.js";
-import { displayUrl, maskUrlLogins } from "./redact.js";
+import { displayUrl, scrubError, scrubText } from "./redact.js";
 
 /**
  * The timestamp could not be obtained — for reasons on this side of the call.
@@ -149,12 +149,13 @@ async function requestTimestamp(
     // Not reachable at all: wrong host, nothing listening, DNS gone. The
     // original message says which, and it is worth keeping — "fetch failed"
     // on its own has sent more than one person looking at the wrong service.
-    // fetch's own message can quote the URL whole — it refuses one with a
-    // login in it by saying exactly which.
-    const reason = (cause instanceof Error ? cause.message : String(cause)).replaceAll(tsaUrl, shown);
+    // fetch's own errors can quote the URL whole — it refuses one with a login
+    // in it by saying exactly which — so neither its message nor the error
+    // itself is passed on as it came (src/redact.ts).
+    const reason = cause instanceof Error ? cause.message : String(cause);
     throw new TimestampUnavailableError(
-      `the timestamp authority at ${shown} could not be reached: ${maskUrlLogins(reason)}`,
-      { cause },
+      `the timestamp authority at ${shown} could not be reached: ${scrubText(reason, tsaUrl)}`,
+      { cause: scrubError(cause, tsaUrl) },
     );
   }
   if (!res.ok) {
