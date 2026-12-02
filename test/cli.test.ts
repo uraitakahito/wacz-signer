@@ -234,6 +234,56 @@ describe("argument parsing the hand-rolled version got wrong", () => {
     expect(existsSync(join(dir, "typo", "insecure-dev-ca.crt"))).toBe(false);
   }, 60_000);
 
+  it("says why when a command fails, and still exits 2", async () => {
+    // A failure inside a command used to end as a bare exit 2 with nothing on
+    // stderr — on an openssl that refuses `-days 0` (LibreSSL), `init
+    // --signer-days 0` gave no hint at all.
+    const missing = join(dir, "no-such-digest.json");
+    const run = await signer("verify", "--file", missing);
+
+    expect(run.code).toBe(2);
+    expect(run.stderr).toMatch(/^wacz-signer: /);
+    expect(run.stderr).toContain("ENOENT");
+    expect(run.stderr).toContain(missing);
+    expect(run.stdout).toBe("");
+  }, 30_000);
+
+  it("passes on openssl's own refusal", async () => {
+    // OpensslError carries openssl's exit status in `code` — a number, where
+    // commander's errors carry a string. The first cut of this called
+    // `code.startsWith` and threw a TypeError over the reason it meant to print.
+    const run = await signer(
+      "sign", "--dir", join(dir, "no-such-identity"), "--hash", `sha256:${"0".repeat(64)}`,
+    );
+
+    expect(run.code).toBe(2);
+    expect(run.stderr).toMatch(/^wacz-signer: openssl x509 /);
+    expect(run.stderr).not.toContain("TypeError");
+  }, 30_000);
+
+  it("masks the credentials in a URL it reports", async () => {
+    // fetch refuses a URL with a login in it and quotes the URL whole, and
+    // sign.ts names the authority's URL too — both would print the password.
+    const run = await signer(
+      "sign", "--dir", join(dir, "id"), "--hash", `sha256:${"0".repeat(64)}`,
+      "--tsa-url", "http://tsa-user:s3cret-pass@127.0.0.1:1/",
+    );
+
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain("timestamp authority");
+    expect(run.stderr).toContain("http://***@127.0.0.1:1/");
+    expect(run.stderr).not.toContain("s3cret-pass");
+    expect(run.stderr).not.toContain("tsa-user");
+  }, 60_000);
+
+  it("leaves commander's own complaint as the only one", async () => {
+    const run = await signer("verify", "--file", digest, "--no-such-flag");
+
+    expect(run.code).toBe(2);
+    expect(run.stderr.match(/no-such-flag/g)).toHaveLength(1);
+    expect(run.stderr).not.toContain("wacz-signer: ");
+  }, 30_000);
+
   it("prints a version rather than the usage text", async () => {
     const run = await signer("--version");
 

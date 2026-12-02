@@ -294,12 +294,33 @@ if (argv.length <= 2) {
 program.exitOverride();
 for (const sub of program.commands) sub.exitOverride();
 
+/**
+ * What a failure leaves on stderr: the error's own message, prefixed.
+ *
+ * URL credentials are masked: `--tsa-url https://user:pass@host/` is a way
+ * people hand a timestamp authority its login, fetch refuses such a URL with a
+ * message that quotes it whole, and sign.ts names the URL in its own messages
+ * too. Nothing else that reaches here carries a secret — openssl reports key
+ * files by path, never by content.
+ */
+const failureLine = (err: unknown): string => {
+  const message = err instanceof Error ? err.message : String(err);
+  return `wacz-signer: ${message.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s@]*@/gi, "$1***@")}\n`;
+};
+
 try {
   await program.parseAsync(argv);
 } catch (err) {
-  const e = err as { code?: string; exitCode?: number };
+  // `code` is commander's (a string) or openssl's exit status (a number, on
+  // OpensslError), so it is read as unknown.
+  const { code } = err as { code?: unknown };
   // `--help` and `--version` reach here too, having already printed. They are
   // not errors.
-  if (e.code === "commander.helpDisplayed" || e.code === "commander.version") exit(0);
+  if (code === "commander.helpDisplayed" || code === "commander.version") exit(0);
+  // commander has already printed its own complaint (unknown flag, missing
+  // value). Anything else came out of a command — openssl refusing, a file not
+  // there, a timestamp authority not answering — and used to end here as a bare
+  // exit 2 with nothing said.
+  if (!(typeof code === "string" && code.startsWith("commander."))) stderr.write(failureLine(err));
   exit(2);
 }
