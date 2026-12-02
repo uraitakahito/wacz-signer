@@ -18,7 +18,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { Openssl, withTempDir } from "./openssl.js";
+import { Openssl, OpensslError, withTempDir } from "./openssl.js";
 
 export interface InitOptions {
   /** Directory to hold the keys and certificates. Created if absent. */
@@ -113,11 +113,20 @@ const asn1Time = (date: Date): string =>
  * Whether this openssl can write a certificate's dates (`-not_after`, 3.4+).
  *
  * Asked of the binary rather than read off `openssl version`: the help is the
- * list of options it will actually take, and it is printed to stderr.
+ * list of options it will actually take, and it is printed to stderr. Some
+ * builds end `-help` with a non-zero status (LibreSSL 3.3, macOS's
+ * /usr/bin/openssl), so a failed run is read the same way: the question is
+ * only whether the option is listed, and when it is not, `-days` goes to
+ * openssl and its own refusal is the error the caller sees.
  */
 async function hasExplicitDates(openssl: Openssl): Promise<boolean> {
-  const { stdout, stderr } = await openssl.run("x509", "-help");
-  return `${stdout.toString("utf8")}${stderr}`.includes("-not_after");
+  try {
+    const { stdout, stderr } = await openssl.run("x509", "-help");
+    return `${stdout.toString("utf8")}${stderr}`.includes("-not_after");
+  } catch (err) {
+    if (err instanceof OpensslError) return err.stderr.includes("-not_after");
+    throw err;
+  }
 }
 
 export async function initIdentity(options: InitOptions): Promise<Identity> {
