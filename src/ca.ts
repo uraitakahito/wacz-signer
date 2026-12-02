@@ -18,7 +18,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { Openssl, withTempDir } from "./openssl.js";
+import { Openssl, OpensslError, withTempDir } from "./openssl.js";
 
 export interface InitOptions {
   /** Directory to hold the keys and certificates. Created if absent. */
@@ -81,6 +81,54 @@ const paths = (dir: string) => ({
 export type SignerPaths = ReturnType<typeof paths>;
 export const identityPaths = paths;
 
+/**
+ * The openssl arguments that give the signing certificate its validity.
+ *
+ * A positive count is `-days`, which every openssl takes. Zero and below are
+ * the already-expired identity, and there openssl releases disagree: 3.x
+ * takes `-days 0` (notAfter = notBefore = now), while 4.1 refuses any
+ * non-positive `-days` outright ("Non-positive number"). Since 3.4 the dates
+ * can be written instead, with `-not_before` and `-not_after`, so an openssl
+ * that has them is given the dates and one that does not (3.0 in the
+ * bookworm image) keeps `-days`.
+ *
+ * The written window is one instant (openssl will not issue a certificate
+ * whose notAfter comes before its notBefore), `signerDays` days from now and a
+ * second earlier still. openssl counts a certificate as valid through the
+ * second of its notAfter, so `now` itself would verify as valid for the rest
+ * of that second, and the identity is meant to be past its validity from the
+ * moment it is issued.
+ */
+export function validityArgs(signerDays: number, now: Date, explicitDates: boolean): string[] {
+  if (signerDays > 0 || !explicitDates) return ["-days", String(signerDays)];
+  const at = asn1Time(new Date(now.getTime() + signerDays * 86_400_000 - 1000));
+  return ["-not_before", at, "-not_after", at];
+}
+
+/** `YYYYMMDDHHMMSSZ`, the form `-not_before` and `-not_after` read. */
+const asn1Time = (date: Date): string =>
+  `${date.toISOString().slice(0, 19).replace(/[-:T]/g, "")}Z`;
+
+/**
+ * Whether this openssl can write a certificate's dates (`-not_after`, 3.4+).
+ *
+ * Asked of the binary rather than read off `openssl version`: the help is the
+ * list of options it will actually take, and it is printed to stderr. Some
+ * builds end `-help` with a non-zero status (LibreSSL 3.3, macOS's
+ * /usr/bin/openssl), so a failed run is read the same way: the question is
+ * only whether the option is listed, and when it is not, `-days` goes to
+ * openssl and its own refusal is the error the caller sees.
+ */
+async function hasExplicitDates(openssl: Openssl): Promise<boolean> {
+  try {
+    const { stdout, stderr } = await openssl.run("x509", "-help");
+    return `${stdout.toString("utf8")}${stderr}`.includes("-not_after");
+  } catch (err) {
+    if (err instanceof OpensslError) return err.stderr.includes("-not_after");
+    throw err;
+  }
+}
+
 export async function initIdentity(options: InitOptions): Promise<Identity> {
   const { dir, domain } = options;
   const signerDays = options.signerDays ?? 90;
@@ -109,10 +157,14 @@ export async function initIdentity(options: InitOptions): Promise<Identity> {
     `subjectAltName=DNS:${domain}\nkeyUsage=critical,digitalSignature\n`,
     "utf8",
   );
+  // Only an already-expired identity needs to know (see validityArgs), so an
+  // ordinary init runs, and under --explain prints, the same commands as before.
+  const explicitDates = signerDays <= 0 && (await hasExplicitDates(openssl));
   await openssl.run(
     "x509", "-req", "-in", p.signerCsr,
     "-CA", p.caCert, "-CAkey", p.caKey, "-CAcreateserial",
-    "-out", p.signerCert, "-days", String(signerDays), "-extfile", p.signerExt,
+    "-out", p.signerCert, ...validityArgs(signerDays, new Date(), explicitDates),
+    "-extfile", p.signerExt,
   );
 
   return {

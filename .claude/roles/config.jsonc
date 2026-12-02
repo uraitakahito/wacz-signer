@@ -1,0 +1,36 @@
+// roster（uraitakahito/roster）の担当が push するときの設定。書いていない欄は既定のまま。
+{
+  // roster push が、push の前に流す確かめ（書き方は roster の docs-site の設定のページの「push の前の確かめ」）。
+  // CI（ci.yaml・actionlint.yml・site.yml）の中で、通信に依らず手元で流せる物。
+  // 入れない物: audit（通信に依る）・docs（公開）・release-version（PR の題）。
+  // 試験は openssl の CLI を呼ぶ（CI は ubuntu の openssl。手元の openssl の版で答えが変わりうる。docs-site の development の「The openssl version」）。
+  // 要る用意（worktree を作ったら、roster push の前に）: pnpm install・npm ci --prefix docs-site・PATH に actionlint と openssl。無いと、コードに依らず確かめが落ちる。
+  "push": {
+    "checks": [
+      {
+        "name": "actionlint",
+        "run": ["actionlint"],
+      },
+      {
+        "name": "typecheck",
+        "run": ["pnpm", "run", "typecheck"],
+      },
+      {
+        "name": "lint",
+        "run": ["pnpm", "run", "lint"],
+      },
+      {
+        "name": "build",
+        "run": ["pnpm", "run", "build"],
+      },
+      {
+        "name": "test",
+        "run": ["pnpm", "test"],
+      },
+      {
+        "name": "site",
+        "run": ["pnpm", "run", "site:check"],
+      },
+    ],
+  },
+}
