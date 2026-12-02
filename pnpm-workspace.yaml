@@ -24,15 +24,6 @@ enablePrePostScripts: true
 # audit から外す勧告。外すのは、上流が修正版を受け取れず、override でも越えられないものだけ。
 # 1 件ごとに、なぜ越えられないかと、外す条件を書く（capture-fixtures と同じ決まり）。
 auditConfig:
-  ignoreGhsas:
-    # picomatch: 単一の枝を繰り返す extglob (`+(*)` など) の ReDoS (high)。
-    # 勧告の範囲は <= 4.0.7 で 2 系も含み、直った版はまだ無い (2026-11-18 の時点で npm の
-    # 最新は 4.0.7。直しの PR は micromatch/picomatch の #265〜#273 で未 merge)。上げる先が
-    # 無いので、lockfile の更新でも override でも越えられない。
-    # 要求元は vite・vitest・tinyglobby・fdir (picomatch 4.0.5)。どれも devDependencies の
-    # 試験の道具で、`pnpm audit --prod` には現れない。読むパターンはこの repo の設定と試験の
-    # 対象だけ。
-    # 外す条件: 勧告に直った版 (first_patched_version) が載ったとき。
-    # `pnpm update picomatch -r --depth Infinity` で上げ、この行を消しても `pnpm audit` が 0 に
-    # なれば消す (CAPTURE-478)。
-    - GHSA-fc5q-39xc-vjpf
+  # 今は無い。GHSA-fc5q-39xc-vjpf (picomatch の ReDoS) を置いていたが、
+  # 勧告が 2026-11-18 に取り下げられ (withdrawn)、audit が出さなくなったので消した (CAPTURE-484)。
+  ignoreGhsas: []
