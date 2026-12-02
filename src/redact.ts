@@ -29,22 +29,38 @@ export const maskUrlLogins = (text: string): string =>
  * A URL as a message should show it: origin and path, without the login or
  * the query.
  *
- * One that does not parse is masked from `scheme://` to its *last* `@`, across
- * any `?`, `#` or `/` on the way, and only then cut at its query or fragment.
- * A raw `?`, `#` or `/` in a password is often why it does not parse — the
- * parser ends the authority there and reads the password as a port — so where
- * the authority ends cannot be trusted, and cutting first would cut the `@`
- * away and leave the login showing. Masking too much costs nothing here.
+ * Only an http or https URL is trusted to the parser. Anything else is shown
+ * by maskLoosely: a URL that does not parse, and one that parses into a scheme
+ * nobody meant — `tsa-user:pw@host/ts`, written without `http://`, parses
+ * with `tsa-user:` as its scheme and the password as the start of its path,
+ * and its origin is "null".
  */
 export function displayUrl(url: string): string {
   try {
     const u = new URL(url);
-    return `${u.origin}${u.pathname}`;
+    if (u.protocol === "http:" || u.protocol === "https:") return `${u.origin}${u.pathname}`;
   } catch {
-    return url
-      .replace(/^([a-z][a-z0-9+.-]*:\/\/)[\s\S]*@/i, "$1***@")
-      .replace(/[?#][\s\S]*$/, "");
+    // Falls through to maskLoosely.
   }
+  return maskLoosely(url);
+}
+
+/**
+ * Everything up to the last `@` masked, then cut at the query or fragment.
+ *
+ * A `scheme://` in front is kept; without one the mask starts at the
+ * beginning. It does not ask where the authority ends: a raw `?`, `#` or `/`
+ * in a password is often why a URL does not parse — the parser ends the
+ * authority there and reads the password as a port — and cutting first would
+ * cut the `@` away and leave the login showing. Masking too much costs nothing
+ * here.
+ */
+function maskLoosely(url: string): string {
+  const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(url)?.[0] ?? "";
+  const rest = url.slice(scheme.length);
+  const at = rest.lastIndexOf("@");
+  const masked = at < 0 ? rest : `***@${rest.slice(at + 1)}`;
+  return `${scheme}${masked.replace(/[?#][\s\S]*$/, "")}`;
 }
 
 /**

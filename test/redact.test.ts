@@ -41,6 +41,13 @@ describe("displayUrl", () => {
     expect(displayUrl("http://us:pw@[bad/ts?token=s3cret#x")).toBe("http://***@[bad/ts");
   });
 
+  it("does not trust a parse into a scheme nobody meant", () => {
+    // `http://` left off: the parser takes "tsa-user:" as the scheme and the
+    // password as the path, and origin is "null".
+    expect(displayUrl("tsa-user:pw0rd@127.0.0.1:1/ts?token=s3cret")).toBe("***@127.0.0.1:1/ts");
+    expect(displayUrl("ftp://u:pw0rd@127.0.0.1/ts")).toBe("ftp://***@127.0.0.1/ts");
+  });
+
   it.each([["?"], ["#"], ["/"]])(
     "masks a login whose password holds a raw %s, which is why it does not parse",
     (raw) => {
@@ -136,11 +143,12 @@ describe("sign, against an authority whose URL carries secrets", () => {
     ["no parse", "http://tsa-user:p@ss-w0rd@[bad/ts?token=s3cret-token"],
     ["a raw ? in the password", "http://tsa-user:w0rd?p@ss@127.0.0.1:1/ts?token=s3cret-token"],
     ["a raw / in the password", "http://tsa-user:w0rd/p@ss@127.0.0.1:1/ts?token=s3cret-token"],
+    ["no scheme", "tsa-user:p@ss-w0rd@127.0.0.1:1/ts?token=s3cret-token"],
   ])("keeps %s out of everything the error carries", async (_, tsaUrl) => {
     const error = await failure(sign(identity, { hash: HASH, tsaUrl }));
 
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("the timestamp authority at http://");
+    expect((error as Error).message).toContain("the timestamp authority at ");
     const printed = inspect(error, { depth: 20 });
     for (const secret of SECRETS) expect(printed).not.toContain(secret);
   }, 60_000);
