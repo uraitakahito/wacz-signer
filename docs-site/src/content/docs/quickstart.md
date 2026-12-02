@@ -69,7 +69,7 @@ $ wacz-signer verify --file datapackage-digest.json --root ./id/insecure-dev-ca.
 valid
 ```
 
-The exit code is 0 when nothing failed and 1 otherwise, so this drops into a script without parsing the output.
+The exit code is 0 when nothing failed and 1 when a stage failed, so this drops into a script without parsing the output. It is 2 when verify could not run at all — a file that is not there, a flag it does not know — and the reason is on stderr.
 
 Leave out `--root` and the chain stage reports `skipped` rather than `failed`. Nobody named a trust anchor, which is a different thing from the chain not reaching one — see [Verification](/verification/).
 
