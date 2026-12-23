@@ -7,7 +7,18 @@
     "@expressive-code/core > postcss-nested: core 0.44.2 asks for ^6.0.1, and the postcss-selector-parser 6",
     "that 6 brings in is hit by GHSA-rj75-hqrm-r3gf (moderate, fixed in 7.1.6). No 6.x is fixed.",
     "With 7, the docs build the same output (CSS and HTML).",
-    "Remove when @expressive-code/core asks for postcss-nested 7 or later."
+    "Remove when @expressive-code/core asks for postcss-nested 7 or later.",
+    "css-what: the svgo 4.1.0 astro brings in (the latest svgo) and its css-select 6 both ask for ^7.0.0. 7.x is hit by",
+    "GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff and GHSA-4x64-245j-54h4 (moderate, fixed in 8.1.0). No 7.x is fixed.",
+    "8.x is ESM-only with the same API (CommonJS reads it through require(esm) from Node 20.19). Two parents ask for it,",
+    "so it is top-level rather than nested. Remove when svgo and the css-select it brings both ask for css-what 8.1.0 or",
+    "later (npm ls css-what shows nothing below 8.1.0 with this override taken out).",
+    "css-select > domutils: the css-select 6 that svgo 4.1.0 brings in asks for ^3.2.2. 3.x is hit by GHSA-42h4-gpjh-8xhf,",
+    "GHSA-67qx-9g9r-35qr (high), GHSA-qx47-vpjg-465w, GHSA-f3vc-4w2g-4762, GHSA-5pwf-qwq7-cwxj and GHSA-pvqx-4ghw-x6gp",
+    "(moderate, fixed in 4.1.0). No 3.x is fixed. css-select 6 falls back to domutils only when it is given no adapter,",
+    "and svgo passes its own adapter on every call (svgo/lib/xast.js). The docs build does not run svgo (astro's",
+    "experimental.svgOptimizer is not set). Remove when svgo asks for css-select 7 or later (npm ls domutils shows",
+    "nothing below 4.1.0 with this override taken out). Same as in capture-workbench and seaweedfs (t-uray)."
   ],
   "name": "wacz-signer-docs-site",
   "type": "module",
@@ -24,8 +35,12 @@
     "satteri": "^0.11.7"
   },
   "overrides": {
+    "css-what": "^8.1.0",
     "@expressive-code/core": {
       "postcss-nested": "^7.0.2"
+    },
+    "css-select": {
+      "domutils": "^4.1.0"
     }
   }
 }
