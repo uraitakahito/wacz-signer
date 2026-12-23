@@ -14,7 +14,7 @@
  * against nothing.
  */
 import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { SOFTWARE } from "./version.js";
 import { identityPaths, type Identity } from "./ca.js";
@@ -212,14 +212,23 @@ export function toDatapackageDigest(signedData: SignedData): {
   return { path: "datapackage.json", hash: signedData.hash, signedData };
 }
 
-/** `sha256:<hex>` of a file, in the form `datapackage-digest.json` uses. */
+/**
+ * `sha256:<hex>` of a file, in the form `datapackage-digest.json` uses.
+ *
+ * `path` is resolved against the caller's working directory before openssl sees
+ * it, because openssl runs in a temp directory: a relative path would be looked
+ * for there, and `sign --file datapackage.json` — the quickstart's own example —
+ * failed with "No such file or directory" (CAPTURE-241). The same reason
+ * `identityPaths` resolves.
+ */
 export async function hashFile(
   path: string,
   onCommand?: (commandLine: string) => void,
 ): Promise<string> {
+  const absolute = resolve(path);
   return withTempDir(async (dir) => {
     const openssl = new Openssl(onCommand === undefined ? { cwd: dir } : { cwd: dir, onCommand });
-    const out = await openssl.text("dgst", "-sha256", "-r", path);
+    const out = await openssl.text("dgst", "-sha256", "-r", absolute);
     // `-r` prints "<hex> *<path>"; the digest is the first field.
     const hex = out.trim().split(/\s+/)[0];
     if (hex?.length !== 64) {

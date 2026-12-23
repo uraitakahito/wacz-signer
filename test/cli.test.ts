@@ -36,8 +36,13 @@ interface Run {
 
 /** Run the CLI, returning its exit code rather than throwing on a non-zero one. */
 async function signer(...argv: string[]): Promise<Run> {
+  return signerIn(root, ...argv);
+}
+
+/** `signer`, run from `cwd` — for the paths a user types relative to where they are. */
+async function signerIn(cwd: string, ...argv: string[]): Promise<Run> {
   try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [cli, ...argv], { cwd: root });
+    const { stdout, stderr } = await execFileAsync(process.execPath, [cli, ...argv], { cwd });
     return { stdout, stderr, code: 0 };
   } catch (err) {
     const e = err as { stdout?: string; stderr?: string; code?: number };
@@ -198,6 +203,28 @@ describe("wacz-signer's paths", () => {
 
     await rm(join(root, "relative-id"), { recursive: true, force: true });
   }, 180_000);
+
+  it("相対の --file を、打った場所から読む", async () => {
+    // openssl は一時フォルダを cwd にして走るので、相対の --file はそこで探され、
+    // quickstart のとおり `--file datapackage.json` と打つと No such file or directory で
+    // 落ちていた（CAPTURE-241）。--dir は前から resolve していたので、--file だけが落ちた。
+    const run = await signerIn(dir, "sign", "--dir", "id", "--file", "datapackage.json");
+
+    expect(run.stderr).toBe("");
+    expect(run.code).toBe(0);
+    const absolute = JSON.parse(await readFile(digest, "utf8")) as { hash: string };
+    expect((JSON.parse(run.stdout) as { hash: string }).hash).toBe(absolute.hash);
+  }, 60_000);
+
+  it("相対の --file が無ければ、打った場所での path を言って 2 で終わる", async () => {
+    // 一時フォルダの中の path を言うと、どこを探したのかが分からない。
+    const run = await signerIn(dir, "sign", "--dir", "id", "--file", "no-such-datapackage.json");
+
+    expect(run.code).toBe(2);
+    expect(run.stderr).toMatch(/^wacz-signer: /);
+    expect(run.stderr).toContain(join(dir, "no-such-datapackage.json"));
+    expect(run.stdout).toBe("");
+  }, 30_000);
 });
 
 /**
