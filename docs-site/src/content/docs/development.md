@@ -22,6 +22,7 @@ The suite is ordered deliberately, and the ordering is the substance rather than
 | `test/round-trip.test.ts` | wacz-signer's own signatures pass that verifier. |
 | `test/cli.test.ts` | The shipped `dist/cli.js` behaves — arguments, output streams, exit codes. |
 | `test/server.test.ts` | `/sign` refuses callers without the token; `/verify` answers honestly. |
+| `test/verify-strict.test.ts` | Signatures that must not pass do not — another file's genuine signature, a self-made timestamp authority, an unnamed root — and each level of a chain (leaf, intermediate, root) fails when broken on its own. Certificates made on the spot by `test/pki.ts`. |
 
 The first file measures the verifier against two signed archives from py-wacz — one sound, one signed under a staging CA — **before** anything in this repository produces a signature.
 

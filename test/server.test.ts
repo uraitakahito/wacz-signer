@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initIdentity, type Identity } from "../src/ca.js";
 import { listen } from "../src/server.js";
 import type { VerifyReport } from "../src/verify.js";
+import { makeChain, signWith, timestampFor, valid } from "./pki.js";
 import type { SignedData } from "../src/signed-data.js";
 
 const HASH = "sha256:3dd086a0be145d1108bf32a5cac7c4b4c046eb78365792d4bb28e9f43e3c6571";
@@ -60,10 +61,17 @@ describe("POST /sign", () => {
     expect(signedData.hash).toBe(HASH);
     expect(signedData.domain).toBe("sign.dev.local");
 
-    const verifyRes = await post("/verify", signedData);
+    const verifyRes = await post("/verify", { signedData, dataHash: HASH });
     const report = (await verifyRes.json()) as VerifyReport;
-    expect(report.valid).toBe(true);
+    expect(report.stages.signature.status).toBe("ok");
     expect(report.stages.chain.status).toBe("ok");
+    expect(report.stages.domain.status).toBe("ok");
+    expect(report.stages.binding.status).toBe("ok");
+    // This server has no --tsa-url, so there is no timestamp, and a skipped
+    // stage is not a pass (CAPTURE-78). The fully valid answer is below, under
+    // "POST /verify with a timestamp authority".
+    expect(report.stages.timestamp.status).toBe("skipped");
+    expect(report.valid).toBe(false);
   }, 60_000);
 
   it("refuses a caller without the token", async () => {
@@ -146,9 +154,86 @@ describe("POST /verify", () => {
       r.json(),
     )) as SignedData;
 
-    const res = await post("/verify", { path: "datapackage.json", hash: HASH, signedData });
-    expect(((await res.json()) as VerifyReport).valid).toBe(true);
+    const res = await post("/verify", { path: "datapackage.json", hash: HASH, signedData, dataHash: HASH });
+    const report = (await res.json()) as VerifyReport;
+    expect(report.stages.signature.status).toBe("ok");
+    expect(report.stages.binding.status).toBe("ok");
   }, 60_000);
+
+  it("does not pass a whole digest on its own hash: that is the file's claim, not the caller's measurement", async () => {
+    // The 2026-11-05 case: another version's digest, self-consistent, sent
+    // whole. /verify never sees the data, so the binding stage cannot pass
+    // without a dataHash the caller computed.
+    const signedData = (await post("/sign", { hash: HASH }, TOKEN).then((r) =>
+      r.json(),
+    )) as SignedData;
+
+    const res = await post("/verify", { path: "datapackage.json", hash: HASH, signedData });
+    const report = (await res.json()) as VerifyReport;
+    expect(report.stages.binding.status).toBe("skipped");
+    expect(report.valid).toBe(false);
+  }, 60_000);
+
+  it("fails the binding stage when the dataHash or the digest's hash is not the signature's", async () => {
+    const signedData = (await post("/sign", { hash: HASH }, TOKEN).then((r) =>
+      r.json(),
+    )) as SignedData;
+    const OTHER = HASH.replace(/.$/, "0");
+
+    const measured = (await (await post("/verify", { signedData, dataHash: OTHER })).json()) as VerifyReport;
+    expect(measured.stages.binding.status).toBe("failed");
+
+    const stated = (await (
+      await post("/verify", { path: "datapackage.json", hash: OTHER, signedData })
+    ).json()) as VerifyReport;
+    expect(stated.stages.binding.status).toBe("failed");
+  }, 60_000);
+
+  it("rejects a dataHash that is not a string", async () => {
+    const signedData = (await post("/sign", { hash: HASH }, TOKEN).then((r) =>
+      r.json(),
+    )) as SignedData;
+    expect((await post("/verify", { signedData, dataHash: 1 })).status).toBe(400);
+  }, 60_000);
+});
+
+describe("POST /verify with a timestamp authority", () => {
+  it("is valid when every stage passes, under the TSA roots the server was given", async () => {
+    const chains = await mkdtemp(join(tmpdir(), "wacz-signer-server-pki-"));
+    try {
+      const all = { root: valid(), intermediate: valid(), leaf: valid() };
+      const signer = await makeChain(join(chains, "signer"), all, "signer");
+      const tsa = await makeChain(join(chains, "tsa"), all, "tsa");
+      const forger = await makeChain(join(chains, "forger"), all, "tsa");
+      const signed = await signWith(signer, HASH);
+      const signedData = { ...signed, ...(await timestampFor(tsa, signed.signature)) };
+      const forged = { ...signed, ...(await timestampFor(forger, signed.signature)) };
+
+      const withTsa = await listen(
+        { identity, trustRoots: [signer.rootCert], tsaRoots: [tsa.rootCert] },
+        0,
+      );
+      const url = `http://127.0.0.1:${String((withTsa.address() as AddressInfo).port)}/verify`;
+      const ask = async (body: unknown): Promise<VerifyReport> =>
+        (await (
+          await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+        ).json()) as VerifyReport;
+      try {
+        const report = await ask({ signedData, dataHash: HASH });
+        expect(report.stages.timestamp.status).toBe("ok");
+        expect(report.valid).toBe(true);
+
+        // A token from an authority the server was not told to trust.
+        const other = await ask({ signedData: forged, dataHash: HASH });
+        expect(other.stages.timestamp.status).toBe("failed");
+        expect(other.valid).toBe(false);
+      } finally {
+        await new Promise<void>((resolve) => withTsa.close(() => { resolve(); }));
+      }
+    } finally {
+      await rm(chains, { recursive: true, force: true });
+    }
+  }, 120_000);
 });
 
 describe("the server's edges", () => {

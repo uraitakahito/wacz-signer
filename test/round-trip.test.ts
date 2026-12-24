@@ -38,16 +38,26 @@ describe("a signature wacz-signer made", () => {
     const signedData = await sign(identity, { hash: HASH });
     const report = await verifySignedData(signedData, {
       trustRoots: [identity.rootCert],
+      dataHash: HASH,
     });
 
     expect(report.stages.signature.status).toBe("ok");
     expect(report.stages.chain.status).toBe("ok");
     expect(report.stages.domain.status).toBe("ok");
+    expect(report.stages.binding.status).toBe("ok");
     // Skipped rather than ok: signer no longer issues timestamps, so without
     // `--tsa-url` there is nothing here to check. See remote-tsa.test.ts for
     // the stage passing against an authority.
     expect(report.stages.timestamp.status).toBe("skipped");
-    expect(report.valid).toBe(true);
+    // And a skipped stage is not a pass (CAPTURE-78): valid only once the
+    // caller says it knows there is no timestamp.
+    expect(report.valid).toBe(false);
+    const allowed = await verifySignedData(signedData, {
+      trustRoots: [identity.rootCert],
+      dataHash: HASH,
+      allowSkipped: ["timestamp"],
+    });
+    expect(allowed.valid).toBe(true);
   }, 60_000);
 
   it("fails the chain stage against an unrelated root", async () => {
@@ -95,10 +105,11 @@ describe("input that cannot be examined at all", () => {
     expect(report.valid).toBe(false);
     expect(report.stages.signature.status).toBe("failed");
     expect(report.stages.signature.detail).toMatch(/no PEM certificates/);
-    // One problem, reported once — the other three were never asked.
+    // One problem, reported once — the other four were never asked.
     expect(report.stages.chain.status).toBe("skipped");
     expect(report.stages.domain.status).toBe("skipped");
     expect(report.stages.timestamp.status).toBe("skipped");
+    expect(report.stages.binding.status).toBe("skipped");
   }, 60_000);
 });
 
@@ -141,7 +152,11 @@ describe("the file that carries the signature", () => {
 
     const report = await verifySignedData(reloaded.signedData!, {
       trustRoots: [identity.rootCert],
+      dataHash: HASH,
+      statedHash: reloaded.hash,
+      allowSkipped: ["timestamp"],
     });
+    expect(report.stages.binding.status).toBe("ok");
     expect(report.valid).toBe(true);
   }, 60_000);
 });
@@ -170,7 +185,10 @@ describe("an identity directory that was moved", () => {
 
     const identity = await loadIdentity(moved);
     const signedData = await sign(identity, { hash: HASH });
-    const report = await verifySignedData(signedData, { trustRoots: [identity.rootCert] });
+    const report = await verifySignedData(signedData, {
+      trustRoots: [identity.rootCert],
+      allowSkipped: ["timestamp", "binding"],
+    });
 
     // The signature stage is the one that would break: it reads the key and
     // the certificate out of the directory by path. This used to be the

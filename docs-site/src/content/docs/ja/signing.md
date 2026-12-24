@@ -62,7 +62,7 @@ Time stamp: Aug  1 13:59:39 2026 GMT
 $ wacz-signer serve --dir ./id --port 8080 --token "$WACZ_SIGNER_TOKEN"
 ```
 
-`POST /sign` は `{"hash": "sha256:…"}` を受け取り `signedData` を返します。`POST /verify` は `signedData` でも `datapackage-digest.json` 全体でも受け取り、4 段階の報告を返します。
+`POST /sign` は `{"hash": "sha256:…"}` を受け取り `signedData` を返します。`POST /verify` は `signedData`、`datapackage-digest.json` 全体、`{"signedData": …, "dataHash": "sha256:…"}` のどれでも受け取り、5 段階の報告を返します。`/verify` はデータを見ないので、binding の段が通るのは、呼ぶ人が計った `dataHash` に対してだけです（[Verification](/verification/#binding)）。
 
 守るのは `/sign` だけで、これは authsign と同じです。キャプチャ側はハッシュを送って署名を受け取るだけで、2 本目のアーカイブに署名できるものは何も持ちません。検証は、そのアーカイブを持っている人が既に知っていること以上を明かさないので開いたままにします。
 

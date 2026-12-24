@@ -10,16 +10,20 @@ wacz-signer is a local stand-in for a [wacz-auth](https://specs.webrecorder.net/
 This is what makes the results checkable: run any command with `--explain` and it prints the exact openssl lines it used, so a result you distrust can be reproduced by hand.
 
 ```console
-$ wacz-signer verify --file datapackage-digest.json --root insecure-dev-ca.crt --explain
+$ wacz-signer verify --file datapackage-digest.json --root insecure-dev-ca.crt \
+    --tsa-root tsa-root.crt --data datapackage.json --explain
++ openssl dgst -sha256 -r datapackage.json
 + openssl x509 -in leaf.pem -pubkey -noout -out pub.pem
 + openssl dgst -sha256 -verify pub.pem -signature sig.der hash.txt
-+ openssl verify -CAfile roots.pem -untrusted untrusted.pem leaf.pem
++ openssl ts -reply -in ts.tst -text
++ openssl ts -verify -data sig.b64 -in ts.tst -CAfile ts-roots.pem -untrusted ts-chain.pem -attime …
++ openssl verify -CAfile roots.pem -untrusted untrusted.pem -attime … leaf.pem
 + openssl x509 -in leaf.pem -noout -checkhost sign.dev.local
-+ openssl ts -verify -data sig.b64 -in ts.tst -CAfile ts-root.pem -untrusted ts-leaf.pem
   ok       signature  signature matches the hash under the certificate's key
-  ok       chain      chain reaches a supplied trust root
+  ok       chain      chain reaches a supplied trust root, as of the timestamp (…)
   ok       domain     certificate is valid for sign.dev.local
-  ok       timestamp  timestamp covers this signature
+  ok       timestamp  timestamp covers this signature under a supplied TSA root, as of …
+  ok       binding    signedData.hash is the hash of the data supplied
 
 valid
 ```
@@ -47,6 +51,6 @@ Let's Encrypt's staging environment is not an alternative. Its roots are absent 
 ## Where to go next
 
 - [Quickstart](/quickstart/) — init, sign, verify, in three commands.
-- [Verification](/verification/) — the four stages, what each one asks, and why they are reported separately.
+- [Verification](/verification/) — the five stages, what each one asks, why they are reported separately, and why a skipped one is not a pass.
 - [Signing](/signing/) — the two details the spec does not state.
 - [Development](/development/) — how the test suite is ordered, and why that ordering is the point.

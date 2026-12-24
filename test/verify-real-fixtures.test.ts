@@ -35,6 +35,10 @@ const issuersOf = async (pem: string): Promise<string> =>
     return names.join("\n");
   });
 
+/** The last certificate the token carries — trusted only where a test says so. */
+const tsaRootOf = (signedData: { timestampCert?: string }): string =>
+  splitPemChain(signedData.timestampCert ?? "").at(-1) ?? "";
+
 const load = async (name: string) => {
   const raw = await readFile(join(FIXTURES, name), "utf8");
   const digest = parseDatapackageDigest(JSON.parse(raw));
@@ -62,16 +66,18 @@ describe("py-wacz's signed example", () => {
    * is the normal case, not the exception, and a verifier that can only say
    * "expired" about it has answered the wrong question.
    */
-  it("verifies its signature and timestamp without any trust anchor", async () => {
-    // Neither stage needs a root: one asks whether the signature matches the
-    // key in the certificate, the other whether the token covers the signature.
-    // Trust enters only at the chain stage.
+  it("verifies its signature without any trust anchor, and its timestamp under the authority's root", async () => {
+    // The signature stage needs no root: it asks whether the signature matches
+    // the key in the certificate. The timestamp stage does — without one it is
+    // skipped (CAPTURE-78) — so the test names the authority it trusts: the
+    // token's own last certificate, chosen out loud.
     const signedData = await load("pywacz-signed.datapackage-digest.json");
-    const report = await verifySignedData(signedData);
+    const report = await verifySignedData(signedData, { tsaRoots: [tsaRootOf(signedData)] });
 
     expect(report.stages.signature.status).toBe("ok");
     expect(report.stages.timestamp.status).toBe("ok");
     expect(report.stages.domain.status).toBe("ok");
+    expect((await verifySignedData(signedData)).stages.timestamp.status).toBe("skipped");
   });
 
   it("reports the chain as skipped, not failed, when no roots are given", async () => {
@@ -81,7 +87,13 @@ describe("py-wacz's signed example", () => {
     const report = await verifySignedData(signedData);
 
     expect(report.stages.chain.status).toBe("skipped");
-    expect(report.valid).toBe(true);
+    // Skipped is not passed: valid only for a caller that allows it.
+    expect(report.valid).toBe(false);
+    const allowed = await verifySignedData(signedData, {
+      tsaRoots: [tsaRootOf(signedData)],
+      allowSkipped: ["chain", "binding"],
+    });
+    expect(allowed.valid).toBe(true);
   });
 
   /**
@@ -93,7 +105,7 @@ describe("py-wacz's signed example", () => {
    */
   it("names the instant it judged the timestamp against", async () => {
     const signedData = await load("pywacz-signed.datapackage-digest.json");
-    const report = await verifySignedData(signedData);
+    const report = await verifySignedData(signedData, { tsaRoots: [tsaRootOf(signedData)] });
 
     expect(report.stages.timestamp.detail).toContain("2022-01-18");
   });
@@ -104,7 +116,7 @@ describe("py-wacz's invalid signed example", () => {
     // Upstream calls this file invalid, and it is — but not because anything
     // was forged. Asserting the signature passes keeps the reason visible.
     const signedData = await load("pywacz-signed-invalid.datapackage-digest.json");
-    const report = await verifySignedData(signedData);
+    const report = await verifySignedData(signedData, { tsaRoots: [tsaRootOf(signedData)] });
 
     expect(report.stages.signature.status).toBe("ok");
     expect(report.stages.timestamp.status).toBe("ok");

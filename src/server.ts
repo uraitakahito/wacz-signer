@@ -34,6 +34,8 @@ export interface ServerOptions {
   token?: string;
   /** Roots `/verify` trusts. Without them it reports the chain stage skipped. */
   trustRoots?: string[];
+  /** TSA roots `/verify` trusts. Without them it reports the timestamp stage skipped. */
+  tsaRoots?: string[];
   /**
    * RFC 3161 authority `/sign` timestamps with.
    *
@@ -109,14 +111,39 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(json);
 }
 
-/** Accept a bare `signedData` or a whole `datapackage-digest.json`. */
-function asSignedData(parsed: unknown): SignedData {
+/**
+ * What `/verify` is asked about: a bare `signedData`, or a whole
+ * `datapackage-digest.json` — then its own `hash` is kept, for the binding
+ * stage to compare with the one inside the signature.
+ *
+ * `/verify` never sees the data itself, so the binding stage can pass only on a
+ * hash the caller computed and sends as `dataHash`. The digest's `hash` is the
+ * file's claim, not the caller's measurement: it can fail the stage, never
+ * pass it.
+ */
+function asVerifyRequest(parsed: unknown): {
+  signedData: SignedData;
+  statedHash?: string;
+  dataHash?: string;
+} {
+  const dataHash =
+    parsed !== null && typeof parsed === "object" && "dataHash" in parsed
+      ? parsed.dataHash
+      : undefined;
+  if (dataHash !== undefined && typeof dataHash !== "string") {
+    throw new HttpError(400, "dataHash must be a string");
+  }
+  const extra = dataHash === undefined ? {} : { dataHash };
   if (parsed !== null && typeof parsed === "object" && "signedData" in parsed) {
+    // `{ "signedData": …, "dataHash": … }` without the digest's own members.
+    if (!("hash" in parsed) && !("path" in parsed)) {
+      return { signedData: parseSignedData(parsed.signedData), ...extra };
+    }
     const digest = parseDatapackageDigest(parsed);
     if (digest.signedData === undefined) throw new HttpError(400, "no signedData");
-    return digest.signedData;
+    return { signedData: digest.signedData, statedHash: digest.hash, ...extra };
   }
-  return parseSignedData(parsed);
+  return { signedData: parseSignedData(parsed), ...extra };
 }
 
 export function createServer(options: ServerOptions): Server {
@@ -146,8 +173,11 @@ export function createServer(options: ServerOptions): Server {
     }
 
     if (path === "/verify") {
-      const report = await verifySignedData(asSignedData(await readJson(req)), {
+      const { signedData, ...hashes } = asVerifyRequest(await readJson(req));
+      const report = await verifySignedData(signedData, {
         trustRoots: options.trustRoots ?? [],
+        tsaRoots: options.tsaRoots ?? [],
+        ...hashes,
         allowExpired: options.allowExpired ?? false,
         ...(options.onCommand === undefined ? {} : { onCommand: options.onCommand }),
       });
