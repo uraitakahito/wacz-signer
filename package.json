@@ -4,7 +4,7 @@
     "https://stackoverflow.com/questions/14221579/how-do-i-add-comments-to-package-json-for-npm-install"
   ],
   "name": "wacz-signer",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Local wacz-auth signing stand-in — a private CA and a signer driven by openssl, with the timestamp requested from an RFC 3161 authority of your choosing.",
   "type": "module",
   "exports": {
