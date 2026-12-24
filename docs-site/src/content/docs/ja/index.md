@@ -10,16 +10,20 @@ wacz-signer は [wacz-auth](https://specs.webrecorder.net/wacz-auth/0.1.0/) 署�
 これは結果を人が確かめられるようにするための設計です。どのコマンドにも `--explain` を付ければ、実際に叩いた openssl の行がそのまま印字されます。信用できない結果は、手で打ち直して再現できます。
 
 ```console
-$ wacz-signer verify --file datapackage-digest.json --root insecure-dev-ca.crt --explain
+$ wacz-signer verify --file datapackage-digest.json --root insecure-dev-ca.crt \
+    --tsa-root tsa-root.crt --data datapackage.json --explain
++ openssl dgst -sha256 -r datapackage.json
 + openssl x509 -in leaf.pem -pubkey -noout -out pub.pem
 + openssl dgst -sha256 -verify pub.pem -signature sig.der hash.txt
-+ openssl verify -CAfile roots.pem -untrusted untrusted.pem leaf.pem
++ openssl ts -reply -in ts.tst -text
++ openssl ts -verify -data sig.b64 -in ts.tst -CAfile ts-roots.pem -untrusted ts-chain.pem -attime …
++ openssl verify -CAfile roots.pem -untrusted untrusted.pem -attime … leaf.pem
 + openssl x509 -in leaf.pem -noout -checkhost sign.dev.local
-+ openssl ts -verify -data sig.b64 -in ts.tst -CAfile ts-root.pem -untrusted ts-leaf.pem
   ok       signature  signature matches the hash under the certificate's key
-  ok       chain      chain reaches a supplied trust root
+  ok       chain      chain reaches a supplied trust root, as of the timestamp (…)
   ok       domain     certificate is valid for sign.dev.local
-  ok       timestamp  timestamp covers this signature
+  ok       timestamp  timestamp covers this signature under a supplied TSA root, as of …
+  ok       binding    signedData.hash is the hash of the data supplied
 
 valid
 ```
@@ -47,6 +51,6 @@ Let's Encrypt のステージング環境は代わりになりません。ステ
 ## 次に読む
 
 - [Quickstart](/quickstart/) — init・sign・verify の 3 コマンド。
-- [Verification](/verification/) — 4 段階が何を問うているか、なぜ分けて報告するのか。
+- [Verification](/verification/) — 5 段階が何を問うているか、なぜ分けて報告するのか、なぜ skipped は通過でないのか。
 - [Signing](/signing/) — 仕様書に書かれていない 2 点。
 - [Development](/development/) — テストの順序と、その順序こそが要点である理由。

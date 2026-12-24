@@ -24,7 +24,7 @@ import { maskUrlLogins } from "./redact.js";
 import { listen } from "./server.js";
 import { hashFile, sign, toDatapackageDigest } from "./sign.js";
 import { parseDatapackageDigest, parseSignedData } from "./signed-data.js";
-import { verifySignedData, type VerifyReport } from "./verify.js";
+import { STAGES, verifySignedData, type StageName, type VerifyReport } from "./verify.js";
 import { VERSION } from "./version.js";
 
 
@@ -52,6 +52,17 @@ const toDays = (value: string): number => {
 
 /** `--root` may be given more than once; each PEM is a trust anchor. */
 const collect = (value: string, previous: string[]): string[] => [...previous, value];
+
+/** `--allow-skipped chain,timestamp` — comma-separated, repeatable, each a stage's name. */
+const toStages = (value: string, previous: StageName[]): StageName[] => {
+  const names = value.split(",").map((n) => n.trim()).filter((n) => n !== "");
+  for (const name of names) {
+    if (!(STAGES as readonly string[]).includes(name)) {
+      throw new Error(`unknown stage "${name}"; the stages are ${STAGES.join(", ")}`);
+    }
+  }
+  return [...previous, ...(names as StageName[])];
+};
 
 const explainOption = new Option("--explain", "print every openssl command before running it");
 
@@ -116,6 +127,9 @@ async function cmdSign(opts: {
 async function cmdVerify(opts: {
   file: string;
   root: string[];
+  tsaRoot: string[];
+  data?: string;
+  allowSkipped: StageName[];
   allowExpired?: boolean;
   explain?: boolean;
 }): Promise<void> {
@@ -123,20 +137,28 @@ async function cmdVerify(opts: {
 
   const parsed: unknown = JSON.parse(await readFile(opts.file, "utf8"));
   // Accept either a whole datapackage-digest.json or a bare signedData, since
-  // both turn up while debugging.
-  const signedData =
+  // both turn up while debugging. The digest's own `hash` is kept: the binding
+  // stage compares it with the one inside the signature.
+  const digest =
     parsed !== null && typeof parsed === "object" && "signedData" in parsed
-      ? parseDatapackageDigest(parsed).signedData
-      : parseSignedData(parsed);
+      ? parseDatapackageDigest(parsed)
+      : undefined;
+  const signedData = digest === undefined ? parseSignedData(parsed) : digest.signedData;
   if (signedData === undefined) {
     stderr.write(`wacz-signer: ${opts.file} has no signedData\n`);
     exit(1);
   }
 
   const roots = await Promise.all(opts.root.map((path) => readFile(path, "utf8")));
+  const tsaRoots = await Promise.all(opts.tsaRoot.map((path) => readFile(path, "utf8")));
+  const dataHash = opts.data === undefined ? undefined : await hashFile(opts.data, onCommand);
 
   const report = await verifySignedData(signedData, {
     trustRoots: roots,
+    tsaRoots,
+    ...(dataHash === undefined ? {} : { dataHash }),
+    ...(digest === undefined ? {} : { statedHash: digest.hash }),
+    allowSkipped: opts.allowSkipped,
     allowExpired: opts.allowExpired === true,
     ...(onCommand === undefined ? {} : { onCommand }),
   });
@@ -157,16 +179,19 @@ async function cmdServe(opts: {
   host: string;
   token?: string;
   tsaUrl?: string;
+  tsaRoot: string[];
   allowExpired?: boolean;
   explain?: boolean;
 }): Promise<void> {
   const onCommand = explainer(opts);
   const identity = await loadIdentity(opts.dir, onCommand);
+  const tsaRoots = await Promise.all(opts.tsaRoot.map((path) => readFile(path, "utf8")));
 
   const server = await listen(
     {
       identity,
       trustRoots: [identity.rootCert],
+      tsaRoots,
       allowExpired: opts.allowExpired === true,
       ...(opts.tsaUrl === undefined ? {} : { tsaUrl: opts.tsaUrl }),
       ...(opts.token === undefined ? {} : { token: opts.token }),
@@ -196,11 +221,25 @@ async function cmdServe(opts: {
 
 const MARK: Record<string, string> = { ok: "ok     ", failed: "FAILED ", skipped: "skipped" };
 
+/**
+ * The stages, then the verdict. A verdict that turned on skipped stages names
+ * them: "not valid" with every line reading "ok" or "skipped" would otherwise
+ * look like a contradiction, and the fix is a flag the reader has not passed.
+ */
 function printReport(report: VerifyReport): void {
-  for (const [name, stage] of Object.entries(report.stages)) {
+  const entries = Object.entries(report.stages);
+  for (const [name, stage] of entries) {
     stdout.write(`  ${MARK[stage.status] ?? stage.status}  ${name.padEnd(10)} ${stage.detail}\n`);
   }
-  stdout.write(report.valid ? "\nvalid\n" : "\nnot valid\n");
+  const skippedNames = entries.filter(([, s]) => s.status === "skipped").map(([name]) => name);
+  const anyFailed = entries.some(([, s]) => s.status === "failed");
+  if (report.valid) {
+    stdout.write(skippedNames.length === 0 ? "\nvalid\n" : `\nvalid (allowed to skip: ${skippedNames.join(", ")})\n`);
+  } else if (!anyFailed && skippedNames.length > 0) {
+    stdout.write(`\nnot valid (skipped: ${skippedNames.join(", ")})\n`);
+  } else {
+    stdout.write("\nnot valid\n");
+  }
 }
 
 const program = new Command()
@@ -243,12 +282,34 @@ program
 
 program
   .command("verify")
-  .description("check a signature in four stages: signature, chain, domain, timestamp")
+  .description(
+    "check a signature in five stages: signature, chain, domain, timestamp, binding. " +
+      "Valid only when every stage is ok; a skipped stage makes it not valid (exit 1) unless --allow-skipped",
+  )
   .requiredOption("--file <path>", "a datapackage-digest.json, or a bare signedData")
   .option(
     "--root <pem>",
-    "a PEM file to trust. Repeatable. Without one the chain stage is reported as skipped rather than failed",
+    "a PEM file to trust for the signing certificate. Repeatable. Without one the chain stage is skipped",
     collect,
+    [],
+  )
+  .option(
+    "--tsa-root <pem>",
+    "a PEM file to trust for the timestamp authority. Repeatable. Without one the timestamp stage is " +
+      "skipped: the certificates inside the token are not taken as a root",
+    collect,
+    [],
+  )
+  .option(
+    "--data <path>",
+    "the file the signature should cover (datapackage.json for a WACZ, replay.json for a replay bundle). " +
+      "Its sha256 must equal signedData.hash. Without it the binding stage is skipped",
+  )
+  .option(
+    "--allow-skipped <stages>",
+    `stages whose "skipped" still counts as passing, comma-separated (${STAGES.join(", ")}). ` +
+      "Named one by one, so that leaving out --root does not also let a signature of other data through",
+    toStages,
     [],
   )
   .option(
@@ -274,6 +335,12 @@ program
     "bearer token required by POST /sign. Verification stays open, as it reveals nothing the archive does not",
   )
   .option("--allow-expired", "accept expired certificates when verifying")
+  .option(
+    "--tsa-root <pem>",
+    "a PEM file POST /verify trusts for the timestamp authority. Repeatable. Without one its timestamp stage is skipped",
+    collect,
+    [],
+  )
   .addOption(explainOption)
   .action(cmdServe);
 

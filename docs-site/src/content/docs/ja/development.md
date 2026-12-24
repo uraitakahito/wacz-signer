@@ -22,6 +22,7 @@ $ pnpm run check   # audit・typecheck・lint・test
 | `test/round-trip.test.ts` | wacz-signer 自身の署名が、その検証器を通ること |
 | `test/cli.test.ts` | 出荷される `dist/cli.js` の挙動（引数・出力先・終了コード） |
 | `test/server.test.ts` | `/sign` がトークン無しの呼び出しを拒むこと、`/verify` が正直に答えること |
+| `test/verify-strict.test.ts` | 通ってはいけない署名が通らないこと —— 別のファイルの本物の署名・自作のタイムスタンプ局・名指されないルート —— と、鎖の各段（リーフ・中間・ルート）を 1 つずつ壊すとそれぞれ落ちること。証明書は `test/pki.ts` がその場で作る |
 
 最初のファイルは、py-wacz の署名済みアーカイブ 2 件 —— 正常なものと、ステージング CA で署名されたもの —— に対して検証器を測ります。このリポジトリが署名を 1 つも作る**前に**です。
 

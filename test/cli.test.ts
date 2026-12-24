@@ -54,6 +54,24 @@ let dir: string;
 let digest: string;
 let caCert: string;
 
+/**
+ * The last certificate of each chain in a py-wacz digest, written out as PEM
+ * files to pass as --root and --tsa-root — the test choosing, out loud, to
+ * trust the authorities that archive names.
+ */
+async function pywaczRoots(fixture: string): Promise<{ signing: string; tsa: string }> {
+  const { signedData } = JSON.parse(await readFile(fixture, "utf8")) as {
+    signedData: { domainCert: string; timestampCert: string };
+  };
+  const last = (pem: string): string =>
+    pem.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)?.at(-1) ?? "";
+  const signing = join(dir, "pywacz-signing-root.pem");
+  const tsa = join(dir, "pywacz-tsa-root.pem");
+  await writeFile(signing, `${last(signedData.domainCert)}\n`, "utf8");
+  await writeFile(tsa, `${last(signedData.timestampCert)}\n`, "utf8");
+  return { signing, tsa };
+}
+
 beforeAll(async () => {
   await execFileAsync("pnpm", ["run", "build"], { cwd: root });
 
@@ -79,10 +97,20 @@ describe("wacz-signer sign", () => {
       hash: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) as unknown,
     });
 
-    const run = await signer("verify", "--file", digest, "--root", caCert);
+    // No --tsa-url when signing, so there is no timestamp: valid once the
+    // caller says it accepts that, and not before (CAPTURE-78).
+    const data = join(dir, "datapackage.json");
+    const run = await signer(
+      "verify", "--file", digest, "--root", caCert, "--data", data, "--allow-skipped", "timestamp",
+    );
     expect(run.code).toBe(0);
-    expect(run.stdout).toContain("valid");
+    expect(run.stdout).toMatch(/ok\s+binding/);
+    expect(run.stdout).toContain("valid (allowed to skip: timestamp)");
     expect(run.stdout).not.toContain("FAILED");
+
+    const strict = await signer("verify", "--file", digest, "--root", caCert, "--data", data);
+    expect(strict.code).toBe(1);
+    expect(strict.stdout).toContain("not valid (skipped: timestamp)");
   }, 120_000);
 
   it("hashes the file it was pointed at", async () => {
@@ -110,31 +138,92 @@ describe("wacz-signer verify", () => {
     expect(run.stdout).toMatch(/FAILED\s+chain/);
   }, 180_000);
 
-  it("reports the chain as skipped, not failed, when no root is named", async () => {
+  it("reports the chain as skipped, not failed, when no root is named — and exits 1", async () => {
+    // Skipped and failed stay apart in the lines; the verdict counts neither
+    // as a pass, and names what was skipped (CAPTURE-78).
     const run = await signer("verify", "--file", digest);
-    expect(run.code).toBe(0);
+    expect(run.code).toBe(1);
     expect(run.stdout).toMatch(/skipped\s+chain/);
+    expect(run.stdout).not.toContain("FAILED");
+    expect(run.stdout).toContain("not valid (skipped: chain, timestamp, binding)");
   }, 60_000);
+
+  it("fails the binding stage on data the signature does not cover", async () => {
+    // A genuine signature next to some other file — another archive's
+    // datapackage.json, another version's replay.json.
+    const other = join(dir, "other-datapackage.json");
+    await writeFile(other, '{"profile":"data-package","resources":[]}', "utf8");
+
+    const run = await signer("verify", "--file", digest, "--root", caCert, "--data", other, "--allow-skipped", "timestamp");
+    expect(run.code).toBe(1);
+    expect(run.stdout).toMatch(/FAILED\s+binding/);
+    expect(run.stdout).toContain("\nnot valid\n");
+  }, 60_000);
+
+  it("fails the binding stage when the digest's hash is not the signature's", async () => {
+    // The outer `hash` says this archive, the signedData is another's.
+    const parsed = JSON.parse(await readFile(digest, "utf8")) as { hash: string };
+    const swapped = join(dir, "swapped-digest.json");
+    await writeFile(
+      swapped,
+      JSON.stringify({ ...parsed, hash: "sha256:0000000000000000000000000000000000000000000000000000000000000000" }),
+      "utf8",
+    );
+
+    const run = await signer("verify", "--file", swapped, "--root", caCert, "--allow-skipped", "timestamp,binding");
+    expect(run.code).toBe(1);
+    expect(run.stdout).toMatch(/FAILED\s+binding/);
+  }, 60_000);
+
+  it("refuses a stage name it does not know, with exit 2", async () => {
+    const run = await signer("verify", "--file", digest, "--allow-skipped", "chain,timestmap");
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain('unknown stage "timestmap"');
+  }, 30_000);
 
   it("reads py-wacz's fixture, whose certificates expired years ago", async () => {
     const fixture = join(root, "test", "fixtures", "pywacz-signed.datapackage-digest.json");
 
     // Signed in January 2022 against a real Let's Encrypt certificate, so both
     // it and the timestamp authority's certificate are long gone. It passes
-    // anyway, with no flag: the token fixes when the signature was made, and
-    // that is the instant the certificates are judged against.
+    // anyway, with no --allow-expired: the token fixes when the signature was
+    // made, and once its authority is trusted (--tsa-root) that is the instant
+    // the certificates are judged against.
     //
     // This used to require --allow-expired, and the reason it did is the reason
     // the flag reads wrong now — it stops asking about time, where the token
     // answers the question.
-    const strict = await signer("verify", "--file", fixture);
+    // The test trusts the authorities the archive names, out loud. The signing
+    // chain's last certificate is cross-signed rather than self-signed, so the
+    // chain stage cannot complete under it; it is allowed to be skipped here,
+    // and the instant shows in the two runs that do name it.
+    const roots = await pywaczRoots(fixture);
+    const strict = await signer(
+      "verify", "--file", fixture, "--tsa-root", roots.tsa, "--allow-skipped", "chain,binding",
+    );
     expect(strict.code).toBe(0);
     expect(strict.stdout).toMatch(/ok\s+timestamp/);
     expect(strict.stdout).toContain("2022-01-18");
 
-    // The flag still works, and still means something different: no time check
-    // at all, for a payload with no token to anchor to.
-    const lenient = await signer("verify", "--file", fixture, "--allow-expired");
+    const anchored = await signer("verify", "--file", fixture, "--root", roots.signing, "--tsa-root", roots.tsa);
+    expect(anchored.stdout).toContain("as of the timestamp (2022-01-18");
+
+    // Without the authority's root the token's instant is not used.
+    const unanchored = await signer("verify", "--file", fixture, "--root", roots.signing);
+    expect(unanchored.stdout).toContain("as of now (the timestamp did not pass");
+
+    // A TSA root that did not issue the token fails the stage.
+    const wrong = await signer(
+      "verify", "--file", fixture, "--tsa-root", caCert, "--allow-skipped", "chain,binding",
+    );
+    expect(wrong.code).toBe(1);
+    expect(wrong.stdout).toMatch(/FAILED\s+timestamp/);
+
+    // --allow-expired still works, and still means something different: no
+    // time check at all, for a payload with no token to anchor to.
+    const lenient = await signer(
+      "verify", "--file", fixture, "--allow-expired", "--allow-skipped", "chain,timestamp,binding",
+    );
     expect(lenient.code).toBe(0);
     expect(lenient.stdout).toMatch(/ok\s+signature/);
   }, 120_000);

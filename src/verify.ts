@@ -1,5 +1,6 @@
 /**
- * Verification, in the four stages wacz-auth describes.
+ * Verification, in the four stages wacz-auth describes, and a fifth it leaves to
+ * the reader: whether the signed hash is the hash of the data in hand.
  *
  * They are reported separately rather than as one boolean because the answers
  * mean different things. A signature that verifies against a certificate whose
@@ -10,6 +11,15 @@
  *
  * Every stage delegates to openssl. Nothing here interprets a certificate or a
  * signature itself.
+ *
+ * `valid` asks for every stage. A stage that could not be checked — no root to
+ * judge the chain against, no TSA root for the timestamp, no data to compare
+ * the hash with — leaves it false, because each of those is a way for a
+ * signature somebody else made to pass: a self-made CA, a self-made timestamp
+ * authority, the genuine signature of a different file (CAPTURE-78). Callers
+ * that know what they skipped name those stages in `allowSkipped` — by name,
+ * so that letting one go (no root for the chain) does not let the others go
+ * with it.
  */
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -19,6 +29,10 @@ import { splitPemChain, type SignedData } from "./signed-data.js";
 
 export type StageStatus = "ok" | "failed" | "skipped";
 
+/** The five stages, in the order a report lists them. */
+export const STAGES = ["signature", "chain", "domain", "timestamp", "binding"] as const;
+export type StageName = (typeof STAGES)[number];
+
 export interface StageResult {
   status: StageStatus;
   /** One line, taken from openssl where it said something useful. */
@@ -27,7 +41,10 @@ export interface StageResult {
 
 // #region VerifyReport
 export interface VerifyReport {
-  /** True only when no stage failed. A skipped stage does not make it false. */
+  /**
+   * True only when every stage is ok. A skipped stage makes it false too,
+   * unless the caller named it in `allowSkipped`.
+   */
   valid: boolean;
   stages: {
     /** Does `signature` verify against `hash` using the leaf certificate's key? */
@@ -36,8 +53,10 @@ export interface VerifyReport {
     chain: StageResult;
     /** Does `domain` match the certificate it claims? */
     domain: StageResult;
-    /** Does the RFC 3161 token cover this signature, and is it itself trusted? */
+    /** Does the RFC 3161 token cover this signature, under one of the supplied TSA roots? */
     timestamp: StageResult;
+    /** Is `hash` the hash of the data the caller holds (and of the digest's own `hash`)? */
+    binding: StageResult;
   };
 }
 // #endregion VerifyReport
@@ -45,6 +64,28 @@ export interface VerifyReport {
 export interface VerifyOptions {
   /** PEM roots to trust. Without them the chain stage cannot pass. */
   trustRoots?: string[];
+  /**
+   * PEM roots of the timestamp authorities to trust. Without them the
+   * timestamp stage cannot pass: the certificates inside the token are the
+   * authority vouching for itself, and anyone can run an authority.
+   */
+  tsaRoots?: string[];
+  /**
+   * The hash of the data the signature should cover, as the caller computed
+   * it (`sha256:<hex>`, the form `hashFile` returns). Without it the binding
+   * stage cannot pass: a genuine signature over some other file verifies just
+   * the same.
+   */
+  dataHash?: string;
+  /**
+   * The `hash` the digest file states next to its `signedData`
+   * (datapackage-digest.json's own member). Compared with `signedData.hash`;
+   * it is the file's claim, not something the caller computed, so on its own
+   * it can fail the binding stage but not pass it.
+   */
+  statedHash?: string;
+  /** Stages whose `skipped` still counts as passing. A failed stage never does. */
+  allowSkipped?: readonly StageName[];
   /**
    * Skip the validity window entirely, for every certificate.
    *
@@ -60,18 +101,17 @@ export interface VerifyOptions {
 }
 
 /**
- * The moment to judge certificate validity against.
+ * The moment the token claims (`genTime`), used twice: the timestamp stage
+ * judges the authority's own certificates as of it, and — once that stage has
+ * passed under a TSA root the caller chose — the chain stage judges the signing
+ * certificate as of it.
  *
- * `undefined` means "now", which is openssl's own default and the only honest
- * answer when nothing establishes when the signature was made.
- *
- * A token's `genTime` is not proof — wacz-signer anchors the timestamp stage to the
- * token's own last certificate, so a self-consistent forgery can claim any
- * time. It is still the better anchor: the alternative for an expired
- * certificate is `--allow-expired`, which asks nothing about time at all. This
- * narrows that to one instant and puts it in the report where a reader sees it.
+ * A token that has not passed is not proof of anything: a self-made authority
+ * can claim any instant. So until the timestamp stage is ok, the chain is
+ * judged as of now, which is openssl's own default and the only honest answer
+ * when nothing establishes when the signature was made.
  */
-const anchorTime = async (
+const claimedTime = async (
   signedData: SignedData,
   options: VerifyOptions,
 ): Promise<Date | undefined> => {
@@ -129,8 +169,17 @@ const unverifiable = (detail: string): VerifyReport => ({
     chain: skipped(detail),
     domain: skipped(detail),
     timestamp: skipped(detail),
+    binding: skipped(detail),
   },
 });
+
+/** Whether a report with these stages is valid, under these options. */
+const isValid = (stages: VerifyReport["stages"], options: VerifyOptions): boolean =>
+  STAGES.every(
+    (name) =>
+      stages[name].status === "ok" ||
+      (stages[name].status === "skipped" && (options.allowSkipped ?? []).includes(name)),
+  );
 
 export async function verifySignedData(
   signedData: SignedData,
@@ -167,16 +216,22 @@ export async function verifySignedData(
     await writeFile(join(dir, "sig.der"), Buffer.from(signedData.signature, "base64"));
 
     const signature = await verifySignature(openssl);
-    const at = await anchorTime(signedData, options);
-    const chainResult = await verifyChain(openssl, intermediates.length > 0, options, at);
+    const claimed = await claimedTime(signedData, options);
+    const timestamp = await verifyTimestamp(openssl, dir, signedData, options, claimed);
+    // The token's instant counts only once a chosen authority has vouched for it.
+    const at = timestamp.status === "ok" ? claimed : undefined;
+    const chainResult = await verifyChain(
+      openssl,
+      intermediates.length > 0,
+      options,
+      at,
+      claimed !== undefined && at === undefined,
+    );
     const domain = await verifyDomain(openssl, signedData.domain);
-    const timestamp = await verifyTimestamp(openssl, dir, signedData, options, at);
+    const binding = verifyBinding(signedData, options);
 
-    const stages = { signature, chain: chainResult, domain, timestamp };
-    return {
-      valid: Object.values(stages).every((s) => s.status !== "failed"),
-      stages,
-    };
+    const stages = { signature, chain: chainResult, domain, timestamp, binding };
+    return { valid: isValid(stages, options), stages };
   });
 }
 
@@ -207,6 +262,7 @@ async function verifyChain(
   hasIntermediates: boolean,
   options: VerifyOptions,
   at: Date | undefined,
+  claimUnused: boolean,
 ): Promise<StageResult> {
   if ((options.trustRoots ?? []).length === 0) {
     // Saying "skipped" rather than "failed" keeps the two apart: nobody named a
@@ -218,7 +274,7 @@ async function verifyChain(
 
   // Three answers to "valid when?", in the order they win. Appended, never
   // inserted: `--explain` output is asserted on by prefix.
-  let asOf = "as of now";
+  let asOf = claimUnused ? "as of now (the timestamp did not pass, so its time is not used)" : "as of now";
   if (options.allowExpired === true) {
     argv.push("-no_check_time");
     asOf = "validity window not checked";
@@ -234,6 +290,34 @@ async function verifyChain(
   } catch (err) {
     return failed(`${firstLine(err)} (${asOf})`);
   }
+}
+
+/**
+ * Whether the signed `hash` is the hash of the data the caller holds.
+ *
+ * The signature stage checks the signature against `hash` as written, so a
+ * genuine signature over a different file — another archive's, another
+ * version's — passes it. Only the caller can say which bytes it means; this
+ * compares, it does not read files (the CLI's `--data` hashes one).
+ */
+function verifyBinding(signedData: SignedData, options: VerifyOptions): StageResult {
+  const { dataHash, statedHash } = options;
+  if (dataHash !== undefined) {
+    if (signedData.hash !== dataHash) {
+      return failed(`signedData.hash (${signedData.hash}) is not the hash of the data (${dataHash})`);
+    }
+    if (statedHash !== undefined && statedHash !== dataHash) {
+      return failed(`the digest's hash (${statedHash}) is not the hash of the data (${dataHash})`);
+    }
+    return ok("signedData.hash is the hash of the data supplied");
+  }
+  if (statedHash !== undefined && statedHash !== signedData.hash) {
+    return failed(
+      `signedData.hash (${signedData.hash}) is not the digest's hash (${statedHash}): ` +
+        "the signature covers some other data",
+    );
+  }
+  return skipped("no data supplied to compare signedData.hash with");
 }
 
 async function verifyDomain(openssl: Openssl, domain: string): Promise<StageResult> {
@@ -267,16 +351,23 @@ async function verifyTimestamp(
 
   const tsChain =
     signedData.timestampCert === undefined ? [] : splitPemChain(signedData.timestampCert);
-  const tsLeaf = tsChain.at(0);
-  const tsRoot = tsChain.at(-1);
-  if (tsLeaf === undefined || tsRoot === undefined) {
-    return skipped("no timestampCert to check the token against");
-  }
-  await writeFile(join(dir, "ts-leaf.pem"), tsLeaf, "utf8");
-  // The TSA's own chain is self-contained in the token, so its last certificate
-  // acts as the anchor here — this stage asks whether the token is internally
-  // consistent, not whether that TSA is one we would choose to trust.
-  await writeFile(join(dir, "ts-root.pem"), tsRoot, "utf8");
+  const tsRoots = options.tsaRoots ?? [];
+  const chosen = tsRoots.length > 0;
+  const NO_ROOTS = "no TSA roots supplied, so who issued the token was not checked";
+  if (!chosen && tsChain.length === 0) return skipped(`${NO_ROOTS} (and no timestampCert)`);
+  // The anchor is the caller's choice. Without one, the token's own last
+  // certificate stands in, and the answer is "skipped" whichever way that goes:
+  // an authority anyone can run vouching for itself is not a timestamp, and a
+  // token that will not verify even so is no more of one. The detail keeps what
+  // the self-check said, for whoever is debugging.
+  await writeFile(
+    join(dir, "ts-roots.pem"),
+    chosen ? tsRoots.join("\n") : (tsChain.at(-1) ?? ""),
+    "utf8",
+  );
+  // Every certificate the token came with, as untrusted: they can complete a
+  // path to a chosen root, never stand in for one.
+  await writeFile(join(dir, "ts-chain.pem"), tsChain.join(""), "utf8");
 
   try {
     // #region timestamp-stage
@@ -284,8 +375,8 @@ async function verifyTimestamp(
     // status wrapper included — not the bare token inside it. Reading it as a
     // token fails in ASN.1 with "wrong tag ... Type=PKCS7", which is not an
     // obvious way to be told you passed the wrong flag.
-    const argv = ["ts", "-verify", "-data", "sig.b64", "-in", "ts.tst", "-CAfile", "ts-root.pem"];
-    if (tsChain.length > 1) argv.push("-untrusted", "ts-leaf.pem");
+    const argv = ["ts", "-verify", "-data", "sig.b64", "-in", "ts.tst", "-CAfile", "ts-roots.pem"];
+    if (tsChain.length > 0) argv.push("-untrusted", "ts-chain.pem");
     // The authority's own certificate expires like any other, and a token
     // outlives it. Judging it as of the instant it asserts is what keeps an
     // archive checkable afterwards; judging it as of now discards every archive
@@ -301,11 +392,14 @@ async function verifyTimestamp(
     // #endregion timestamp-stage
 
     const out = await openssl.text(...argv);
-    return out.includes("Verification: OK")
-      ? ok(`timestamp covers this signature, ${asOf}`)
-      : failed(out.trim());
+    if (!out.includes("Verification: OK")) {
+      return chosen ? failed(out.trim()) : skipped(`${NO_ROOTS}; under its own certificates: ${out.trim()}`);
+    }
+    return chosen
+      ? ok(`timestamp covers this signature under a supplied TSA root, ${asOf}`)
+      : skipped(`${NO_ROOTS}; under its own certificates it covers this signature, ${asOf}`);
   } catch (err) {
-    return failed(firstLine(err));
+    return chosen ? failed(firstLine(err)) : skipped(`${NO_ROOTS}; under its own certificates: ${firstLine(err)}`);
   }
 }
 

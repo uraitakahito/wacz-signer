@@ -62,7 +62,7 @@ It can. So no `-token_in`, on either side.
 $ wacz-signer serve --dir ./id --port 8080 --token "$WACZ_SIGNER_TOKEN"
 ```
 
-`POST /sign` takes `{"hash": "sha256:…"}` and returns the `signedData`. `POST /verify` takes either a `signedData` or a whole `datapackage-digest.json` and returns the four-stage report.
+`POST /sign` takes `{"hash": "sha256:…"}` and returns the `signedData`. `POST /verify` takes a `signedData`, a whole `datapackage-digest.json`, or `{"signedData": …, "dataHash": "sha256:…"}`, and returns the five-stage report. It never sees the data, so its binding stage passes only on a `dataHash` the caller computed ([Verification](/verification/#binding)).
 
 Only `/sign` is protected, matching authsign. The capture process sends a hash and gets a signature back; it never holds anything that could sign a second archive. Verification stays open because it reveals nothing that a holder of the archive does not already have.
 

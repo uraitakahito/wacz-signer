@@ -220,10 +220,25 @@ describe("signing against an external TSA", () => {
   it("verifies end to end against the authority's own root", async () => {
     const signedData = await sign(identity, { hash: HASH, tsaUrl: tsa.url });
 
-    const report = await verifySignedData(signedData, { trustRoots: [identity.rootCert] });
+    const report = await verifySignedData(signedData, {
+      trustRoots: [identity.rootCert],
+      tsaRoots: [tsa.rootCert],
+      dataHash: HASH,
+    });
 
     expect(report.valid).toBe(true);
     expect(report.stages.timestamp.status).toBe("ok");
+  });
+
+  it("reports the timestamp skipped when the authority's root is not supplied", async () => {
+    // The token's own last certificate is the authority vouching for itself;
+    // it is not taken as a root (CAPTURE-78).
+    const signedData = await sign(identity, { hash: HASH, tsaUrl: tsa.url });
+
+    const report = await verifySignedData(signedData, { trustRoots: [identity.rootCert], dataHash: HASH });
+
+    expect(report.stages.timestamp.status).toBe("skipped");
+    expect(report.valid).toBe(false);
   });
 
   /**
@@ -242,6 +257,7 @@ describe("signing against an external TSA", () => {
 
     await verifySignedData(signedData, {
       trustRoots: [identity.rootCert],
+      tsaRoots: [tsa.rootCert],
       onCommand: (line) => commands.push(line),
     });
 
@@ -254,7 +270,10 @@ describe("signing against an external TSA", () => {
     const signedData = await sign(identity, { hash: HASH, tsaUrl: tsa.url });
     const at = await timestampTime(signedData.timeSignature ?? "");
 
-    const report = await verifySignedData(signedData, { trustRoots: [identity.rootCert] });
+    const report = await verifySignedData(signedData, {
+      trustRoots: [identity.rootCert],
+      tsaRoots: [tsa.rootCert],
+    });
 
     expect(at).toBeInstanceOf(Date);
     expect(report.stages.chain.detail).toContain(at!.toISOString());
@@ -276,9 +295,9 @@ describe("signing against an external TSA", () => {
 
   it("fails the signature rather than returning a half-built chain", async () => {
     // An authority that answers without its root leaves `timestampCert` with a
-    // leaf and nothing to anchor it to. Every consumer that reads the archive
-    // on its own — `verify` included — treats the last certificate as the root,
-    // so a one-entry chain quietly checks the leaf against itself.
+    // leaf and nothing to anchor it to. A consumer that reads the archive on
+    // its own and takes the last certificate as the root — as `verify` did
+    // before `--tsa-root` — quietly checks a one-entry chain's leaf against itself.
     const bare = createServer((_req, res) => {
       res.writeHead(500).end();
     });
@@ -317,15 +336,22 @@ describe("signing without an external TSA", () => {
     expect(signedData.timestampCert).toBeUndefined();
   });
 
-  it("still verifies, with the timestamp stage reported as skipped", async () => {
+  it("reports the timestamp stage as skipped, and is valid only when that is allowed", async () => {
     const signedData = await sign(identity, { hash: HASH });
 
-    const report = await verifySignedData(signedData, { trustRoots: [identity.rootCert] });
+    const report = await verifySignedData(signedData, { trustRoots: [identity.rootCert], dataHash: HASH });
 
     // `skipped` rather than `failed`: nothing was checked because nothing was
-    // claimed. A signature with no timestamp is weaker, not broken.
-    expect(report.valid).toBe(true);
+    // claimed. A signature with no timestamp is weaker, not broken — and so
+    // not valid either, until the caller says it accepts that (CAPTURE-78).
     expect(report.stages.timestamp.status).toBe("skipped");
+    expect(report.valid).toBe(false);
+    const allowed = await verifySignedData(signedData, {
+      trustRoots: [identity.rootCert],
+      dataHash: HASH,
+      allowSkipped: ["timestamp"],
+    });
+    expect(allowed.valid).toBe(true);
   });
 });
 

@@ -35,7 +35,7 @@ $ wacz-signer sign --dir ./id --file datapackage.json --out datapackage-digest.j
 
 `--file` hashes the file for you. `--hash sha256:…` takes a digest you already have — for example one a capture pipeline computed.
 
-`--tsa-url` is optional. Without it the signature carries no `timeSignature` and no `timestampCert`, and verification reports the timestamp stage as `skipped` rather than failing — wacz-auth makes both members optional, and a signature with no timestamp is weaker rather than broken.
+`--tsa-url` is optional. Without it the signature carries no `timeSignature` and no `timestampCert`, and verification reports the timestamp stage as `skipped` rather than failing — wacz-auth makes both members optional, and a signature with no timestamp is weaker rather than broken. Weaker, so not valid either: verification passes it only when you name the stage with `--allow-skipped timestamp`.
 
 The result is the file that belongs at the WACZ root:
 
@@ -60,53 +60,80 @@ The result is the file that belongs at the WACZ root:
 ## 3. Verify
 
 ```console
-$ wacz-signer verify --file datapackage-digest.json --root ./id/insecure-dev-ca.crt
+$ wacz-signer verify --file datapackage-digest.json --root ./id/insecure-dev-ca.crt \
+    --tsa-root ./tsa-root.crt --data datapackage.json
   ok       signature  signature matches the hash under the certificate's key
-  ok       chain      chain reaches a supplied trust root
+  ok       chain      chain reaches a supplied trust root, as of the timestamp (…)
   ok       domain     certificate is valid for sign.dev.local
-  ok       timestamp  timestamp covers this signature
+  ok       timestamp  timestamp covers this signature under a supplied TSA root, as of …
+  ok       binding    signedData.hash is the hash of the data supplied
 
 valid
 ```
 
-The exit code is 0 when nothing failed and 1 when a stage failed, so this drops into a script without parsing the output. It is 2 when verify could not run at all — a file that is not there, a flag it does not know — and the reason is on stderr.
+Three things come from you, not from the file: the root you trust for the signing certificate (`--root`), the root you trust for the timestamp authority (`--tsa-root`), and the data the signature should cover (`--data` — `datapackage.json` for a WACZ). Leave one out and its stage reports `skipped` rather than `failed`, and the verdict is **not valid**: each skipped stage is a way for somebody else's signature to get through.
 
-Leave out `--root` and the chain stage reports `skipped` rather than `failed`. Nobody named a trust anchor, which is a different thing from the chain not reaching one — see [Verification](/verification/).
+The signature made in step 2 has no timestamp (no `--tsa-url`), so here the timestamp stage is skipped whatever you pass:
+
+```console
+$ wacz-signer verify --file datapackage-digest.json --root ./id/insecure-dev-ca.crt
+  ok       signature  signature matches the hash under the certificate's key
+  ok       chain      chain reaches a supplied trust root, as of now
+  ok       domain     certificate is valid for sign.dev.local
+  skipped  timestamp  no timeSignature
+  skipped  binding    no data supplied to compare signedData.hash with
+
+not valid (skipped: timestamp, binding)
+
+$ wacz-signer verify --file datapackage-digest.json --root ./id/insecure-dev-ca.crt \
+    --data datapackage.json --allow-skipped timestamp
+  …
+  skipped  timestamp  no timeSignature
+  ok       binding    signedData.hash is the hash of the data supplied
+
+valid (allowed to skip: timestamp)
+```
+
+`--allow-skipped` names the stages you accept as skipped, one by one, so that leaving out one thing does not let the others go too. A failed stage is never allowed. See [Verification](/verification/).
+
+The exit code is 0 when valid and 1 when not — a stage failed, or one was skipped that you did not allow — so this drops into a script without parsing the output. A file with no `signedData` in it is also 1. It is 2 when verify could not run at all — a file that is not there, a flag it does not know — and the reason is on stderr.
 
 ## The failure you should try first
 
 ```console
 $ wacz-signer init --dir ./expired --domain sign.dev.local --signer-days 0
 $ wacz-signer sign --dir ./expired --hash sha256:3dd086a0… --out expired.json
-$ wacz-signer verify --file expired.json --root ./expired/insecure-dev-ca.crt
+$ wacz-signer verify --file expired.json --root ./expired/insecure-dev-ca.crt --allow-skipped timestamp,binding
   ok       signature  signature matches the hash under the certificate's key
-  FAILED   chain      error 10 at 0 depth lookup: certificate has expired
+  FAILED   chain      error 10 at 0 depth lookup: certificate has expired (as of now)
   ok       domain     certificate is valid for sign.dev.local
-  ok       timestamp  timestamp covers this signature
+  skipped  timestamp  no timeSignature
+  skipped  binding    no data supplied to compare signedData.hash with
 
 not valid
 ```
 
 `--signer-days 0` issues an identity that is already past its validity. This is not an exotic case: signing certificates are deliberately short-lived, so by the time anyone verifies an archive, expiry is the *normal* state.
 
-**A timestamp answers this on its own.** When the payload carries one, every certificate is judged as of the instant that token asserts — was it valid *when it signed* — rather than as of now, which it never is. The identity above has no timestamp, so there is nothing to anchor to and the check stays on the clock.
+**A timestamp answers this on its own — from an authority you trust.** When the payload carries one and it passes under your `--tsa-root`, every certificate is judged as of the instant that token asserts — was it valid *when it signed* — rather than as of now, which it never is. Without `--tsa-root` the token's instant is not used: a self-made authority can claim any time. The identity above has no timestamp, so there is nothing to anchor to and the check stays on the clock.
 
 ```console
-$ wacz-signer verify --file signed-with-a-token.json --root ./insecure-dev-ca.crt
+$ wacz-signer verify --file signed-with-a-token.json --root ./insecure-dev-ca.crt --tsa-root ./tsa-root.crt --data datapackage.json
   ok       chain      chain reaches a supplied trust root, as of the timestamp (2022-01-18T19:00:12.000Z)
 ```
 
 `--allow-expired` remains for the case with no token: it stops asking about time altogether, which also accepts a certificate that had already expired when it signed. Reach for it only when you have established the signing date some other way.
 
 ```console
-$ wacz-signer verify --file expired.json --root ./expired/insecure-dev-ca.crt --allow-expired
+$ wacz-signer verify --file expired.json --root ./expired/insecure-dev-ca.crt --allow-expired --allow-skipped timestamp,binding
   ok       chain      chain reaches a supplied trust root, validity window not checked
 ```
 
 ## As a service
 
 ```console
-$ wacz-signer serve --dir ./id --port 8080 --token "$WACZ_SIGNER_TOKEN"
+$ wacz-signer serve --dir ./id --port 8080 --token "$WACZ_SIGNER_TOKEN" \
+    --tsa-url http://localhost:3004/api/v1/timestamp --tsa-root ./tsa-root.crt
 wacz-signer serving sign.dev.local on http://127.0.0.1:8080
   POST /sign    (bearer token required)
   POST /verify
@@ -121,12 +148,15 @@ $ curl -s -X POST http://127.0.0.1:8080/sign \
     -d '{"hash":"sha256:128e81a6…"}' > signed.json
 
 $ curl -s -X POST http://127.0.0.1:8080/verify \
-    -H 'content-type: application/json' --data-binary @signed.json
+    -H 'content-type: application/json' \
+    -d "{\"signedData\": $(cat signed.json), \"dataHash\": \"sha256:128e81a6…\"}"
 {
   "valid": true,
   "stages": { "signature": { "status": "ok", … }, … }
 }
 ```
+
+`/verify` never sees the data, so its binding stage passes only on a `dataHash` you computed yourself — the hash of the file you mean. A whole `datapackage-digest.json` is accepted too, but its own `hash` is the file's claim: it can fail the binding stage, never pass it. `/verify` trusts the server's own CA for the chain and the roots given to `serve --tsa-root` for the timestamp; without `--tsa-root` its timestamp stage is skipped and the answer is not valid.
 
 Only `/sign` takes a bearer token. Verification reveals nothing a holder of the archive does not already have, while signing is the thing that must not be open to anyone who can reach the port.
 
