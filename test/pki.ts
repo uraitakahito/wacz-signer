@@ -9,7 +9,8 @@
  * valid, and each has to fail on its own.
  *
  * `openssl ca` rather than `x509 -req`: it takes `-startdate` and `-enddate`
- * on every openssl in use (3.0 in CI, 4.x here), while `-not_before` and
+ * on every openssl in use (3.0 in the bookworm image, 3.5 in CI, 4.x on a Mac
+ * with Homebrew), while `-not_before` and
  * `-not_after` arrived only in 3.4 (src/ca.ts, `validityArgs`). The keys are
  * made here and thrown away with the directory; nothing is committed.
  */

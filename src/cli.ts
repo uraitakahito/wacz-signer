@@ -163,7 +163,7 @@ async function cmdVerify(opts: {
     ...(onCommand === undefined ? {} : { onCommand }),
   });
 
-  printReport(report);
+  printReport(report, opts.allowSkipped);
   exit(report.valid ? 0 : 1);
 }
 
@@ -204,6 +204,13 @@ async function cmdServe(opts: {
   stdout.write(`wacz-signer serving ${identity.domain} on http://${opts.host}:${String(opts.port)}\n`);
   stdout.write(`  POST /sign    ${opts.token === undefined ? "(open)" : "(bearer token required)"}\n`);
   stdout.write(`  POST /verify\n`);
+  // A server that timestamps with an authority it was not told to trust
+  // answers "not valid" about its own signatures: say so once, at start.
+  if (opts.tsaUrl !== undefined && tsaRoots.length === 0) {
+    stderr.write(
+      "wacz-signer: --tsa-url without --tsa-root: POST /verify reports the timestamp stage skipped, so not valid\n",
+    );
+  }
 
   // コンテナでは node が PID 1。PID 1 には既定の振る舞い（終了）しか持たない信号が届かないので、
   // handler が無いと SIGTERM を無視し、猶予の後に SIGKILL で殺される。受け付けを閉じ、処理中の
@@ -226,17 +233,20 @@ const MARK: Record<string, string> = { ok: "ok     ", failed: "FAILED ", skipped
  * them: "not valid" with every line reading "ok" or "skipped" would otherwise
  * look like a contradiction, and the fix is a flag the reader has not passed.
  */
-function printReport(report: VerifyReport): void {
-  const entries = Object.entries(report.stages);
-  for (const [name, stage] of entries) {
+function printReport(report: VerifyReport, allowed: readonly StageName[]): void {
+  for (const name of STAGES) {
+    const stage = report.stages[name];
     stdout.write(`  ${MARK[stage.status] ?? stage.status}  ${name.padEnd(10)} ${stage.detail}\n`);
   }
-  const skippedNames = entries.filter(([, s]) => s.status === "skipped").map(([name]) => name);
-  const anyFailed = entries.some(([, s]) => s.status === "failed");
+  const skippedNames = STAGES.filter((name) => report.stages[name].status === "skipped");
+  // Only the stages that made it not valid: listing an allowed one would
+  // suggest a flag that is already there.
+  const blocking = skippedNames.filter((name) => !allowed.includes(name));
+  const anyFailed = STAGES.some((name) => report.stages[name].status === "failed");
   if (report.valid) {
     stdout.write(skippedNames.length === 0 ? "\nvalid\n" : `\nvalid (allowed to skip: ${skippedNames.join(", ")})\n`);
-  } else if (!anyFailed && skippedNames.length > 0) {
-    stdout.write(`\nnot valid (skipped: ${skippedNames.join(", ")})\n`);
+  } else if (!anyFailed && blocking.length > 0) {
+    stdout.write(`\nnot valid (skipped: ${blocking.join(", ")})\n`);
   } else {
     stdout.write("\nnot valid\n");
   }

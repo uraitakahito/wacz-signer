@@ -175,6 +175,14 @@ describe("wacz-signer verify", () => {
     expect(run.stdout).toMatch(/FAILED\s+binding/);
   }, 60_000);
 
+  it("names only the skipped stages it did not allow", async () => {
+    // timestamp is allowed, binding is not: the verdict names binding alone,
+    // since adding --allow-skipped timestamp again would change nothing.
+    const run = await signer("verify", "--file", digest, "--root", caCert, "--allow-skipped", "timestamp");
+    expect(run.code).toBe(1);
+    expect(run.stdout).toContain("not valid (skipped: binding)");
+  }, 60_000);
+
   it("refuses a stage name it does not know, with exit 2", async () => {
     const run = await signer("verify", "--file", digest, "--allow-skipped", "chain,timestmap");
     expect(run.code).toBe(2);

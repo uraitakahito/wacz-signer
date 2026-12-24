@@ -122,6 +122,21 @@ describe("timestamp: an authority anyone can run", () => {
     expect(report.stages.chain.detail).toContain("its time is not used");
   }, 120_000);
 
+  it("fails a token that does not cover this signature, even with no TSA root supplied", async () => {
+    // Who issued a token needs a root; whether it covers this signature does
+    // not. A token moved over from another signature is broken, not unanchored,
+    // and allowing the timestamp to be skipped must not let it through.
+    const other = await signWith(signer, OTHER);
+    const moved = { ...good, ...(await timestampFor(tsa, other.signature)) };
+    const options = everything();
+    delete options.tsaRoots;
+
+    const report = await verifySignedData(moved, { ...options, allowSkipped: ["timestamp"] });
+
+    expect(report.stages.timestamp.status).toBe("failed");
+    expect(report.valid).toBe(false);
+  }, 60_000);
+
   it("is skipped, not ok, when no TSA root is supplied — even for a sound token", async () => {
     const options = everything();
     delete options.tsaRoots;

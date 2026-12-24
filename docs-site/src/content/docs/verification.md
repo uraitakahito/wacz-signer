@@ -46,7 +46,7 @@ With no trust roots supplied, this stage is `skipped`. That is deliberate and it
 ```ts file="src/verify.ts#timestamp-stage"
 ```
 
-The anchor is the TSA root you pass with `--tsa-root` (repeatable). The certificates the token carries go in as `-untrusted`: they can complete a path to the root you chose, never stand in for one. Without `--tsa-root` the stage is `skipped` — the token is still checked against its own last certificate, and the detail says what that found, but an authority vouching for itself is not a timestamp: anyone can run one. Before v0.10.0 that self-check was reported `ok`.
+The anchor is the TSA root you pass with `--tsa-root` (repeatable). The certificates the token carries go in as `-untrusted`: they can complete a path to the root you chose, never stand in for one. Without `--tsa-root`, who issued the token cannot be said — an authority vouching for itself is not a timestamp: anyone can run one — but whether the token covers this signature still can. So the token is checked under its own leaf (`-partial_chain`): a token that does not cover this signature, or will not verify at all, is `failed`; one that does is `skipped`, and `--allow-skipped timestamp` does not let a broken token through. Before v0.10.0 the token's last certificate was taken as the root and a sound token was reported `ok`.
 
 ### binding
 

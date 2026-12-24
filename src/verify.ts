@@ -355,14 +355,16 @@ async function verifyTimestamp(
   const chosen = tsRoots.length > 0;
   const NO_ROOTS = "no TSA roots supplied, so who issued the token was not checked";
   if (!chosen && tsChain.length === 0) return skipped(`${NO_ROOTS} (and no timestampCert)`);
-  // The anchor is the caller's choice. Without one, the token's own last
-  // certificate stands in, and the answer is "skipped" whichever way that goes:
-  // an authority anyone can run vouching for itself is not a timestamp, and a
-  // token that will not verify even so is no more of one. The detail keeps what
-  // the self-check said, for whoever is debugging.
+  // The anchor is the caller's choice. Without one, who issued the token
+  // cannot be said — an authority anyone can run vouching for itself is not a
+  // timestamp — but whether the token covers this signature still can: the
+  // token's own leaf is taken as the anchor with `-partial_chain`, so no path
+  // has to be built and only the coverage and the token's own signature are
+  // asked. A token that fails that is broken (or belongs to another signature)
+  // and fails the stage; one that passes is reported skipped.
   await writeFile(
     join(dir, "ts-roots.pem"),
-    chosen ? tsRoots.join("\n") : (tsChain.at(-1) ?? ""),
+    chosen ? tsRoots.join("\n") : (tsChain.at(0) ?? ""),
     "utf8",
   );
   // Every certificate the token came with, as untrusted: they can complete a
@@ -377,6 +379,7 @@ async function verifyTimestamp(
     // obvious way to be told you passed the wrong flag.
     const argv = ["ts", "-verify", "-data", "sig.b64", "-in", "ts.tst", "-CAfile", "ts-roots.pem"];
     if (tsChain.length > 0) argv.push("-untrusted", "ts-chain.pem");
+    if (!chosen) argv.push("-partial_chain");
     // The authority's own certificate expires like any other, and a token
     // outlives it. Judging it as of the instant it asserts is what keeps an
     // archive checkable afterwards; judging it as of now discards every archive
@@ -392,14 +395,12 @@ async function verifyTimestamp(
     // #endregion timestamp-stage
 
     const out = await openssl.text(...argv);
-    if (!out.includes("Verification: OK")) {
-      return chosen ? failed(out.trim()) : skipped(`${NO_ROOTS}; under its own certificates: ${out.trim()}`);
-    }
+    if (!out.includes("Verification: OK")) return failed(out.trim());
     return chosen
       ? ok(`timestamp covers this signature under a supplied TSA root, ${asOf}`)
-      : skipped(`${NO_ROOTS}; under its own certificates it covers this signature, ${asOf}`);
+      : skipped(`${NO_ROOTS}; the token covers this signature under its own certificate, ${asOf}`);
   } catch (err) {
-    return chosen ? failed(firstLine(err)) : skipped(`${NO_ROOTS}; under its own certificates: ${firstLine(err)}`);
+    return failed(firstLine(err));
   }
 }
 
