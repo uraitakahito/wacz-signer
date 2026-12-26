@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment-retry-1.outputs.page_url || steps.deployment-retry-2.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
 
@@ -63,5 +63,41 @@ jobs:
         with:
           path: docs-site/dist
 
+      # deploy-pages gives up at once on two failures from GitHub's side (seen
+      # in web-fixtures, CAPTURE-605):
+      #   - "No artifacts named "github-pages" were found": it looks the
+      #     artifact up once, and right after the upload above the listing can
+      #     still miss it (actions/deploy-pages#451).
+      #   - "Deployment failed, try again later.": the deployment was created
+      #     and Pages reported it failed (actions/deploy-pages#418).
+      # So deploy again in this same job, after a wait, with a warning on the
+      # run when it does. Not a re-run of the job: that uploads a second
+      # github-pages artifact to the run, and the lookup then fails on finding
+      # two. actions/deploy-pages#455 would retry the lookup inside the action,
+      # but not a failed deployment, so these stay even if it is released.
       - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+
+      - name: Wait before deploying again
+        if: steps.deployment.outcome == 'failure'
+        run: |
+          echo "::warning::deploy-pages failed; deploying again in 10 s"
+          sleep 10
+
+      - id: deployment-retry-1
+        name: Deploy to GitHub Pages again
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+
+      - name: Wait before the last deploy
+        if: steps.deployment-retry-1.outcome == 'failure'
+        run: |
+          echo "::warning::deploy-pages failed again; one last try in 30 s"
+          sleep 30
+
+      - id: deployment-retry-2
+        name: Deploy to GitHub Pages, last try
+        if: steps.deployment-retry-1.outcome == 'failure'
         uses: actions/deploy-pages@v5
