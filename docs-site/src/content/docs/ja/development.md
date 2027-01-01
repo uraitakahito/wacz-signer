@@ -46,7 +46,7 @@ $ pnpm run check   # audit・typecheck・lint・test
 
 CI が test より先に build を走らせるのも同じ理由です。
 
-## openssl の版
+## openssl のバージョン
 
 CI は何よりも先に `openssl version -a` を印字します。
 

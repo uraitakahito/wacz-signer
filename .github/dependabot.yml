@@ -16,7 +16,7 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    # 版が枯れてから PR 化する(supply-chain 対策)。security 更新には適用されない
+    # バージョンが枯れてから PR 化する(supply-chain 対策)。security 更新には適用されない
     cooldown:
       default-days: 3
       semver-major-days: 7
@@ -32,7 +32,7 @@ updates:
       #   Error: typescript-eslint does not support TS 7.0.
       # で **必ず** 落ちる。変更の中身とは無関係に。capture-fixtures #72 が実際にそうなった。
       #
-      # **対応版が出たらこの entry を消すこと。** 確認は:
+      # **対応したバージョンが出たらこの entry を消すこと。** 確認は:
       #   npm view typescript-eslint@latest peerDependencies.typescript
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
