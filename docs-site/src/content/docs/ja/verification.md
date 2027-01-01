@@ -50,7 +50,7 @@ CN を手で比較するのではなく `openssl x509 -checkhost <domain>` を�
 
 ### binding
 
-signature の段は、書かれたとおりの `signedData.hash` に対して署名を検めます。だから**別の**ファイル —— 別のアーカイブの `datapackage.json`、別の版の `replay.json` —— の本物の署名も、そこは通ります。どのバイト列のことかを言えるのは、確かめる人だけです。
+signature の段は、書かれたとおりの `signedData.hash` に対して署名を検めます。だから**別の**ファイル —— 別のアーカイブの `datapackage.json`、別のバージョンの `replay.json` —— の本物の署名も、そこは通ります。どのバイト列のことかを言えるのは、確かめる人だけです。
 
 - `--data <file>` は、そのファイルのハッシュ（sha256。`sign --file` が書く `sha256:<hex>` の形）を計り、`signedData.hash` と照らします。`--file` が `datapackage-digest.json` 全体なら、その digest 自身の `hash` とも照らします。一致すれば `ok`。
 - `--data` が無いとき、digest 自身の `hash` が `signedData.hash` と違えば `failed` です。署名は別のデータのものです。2 つが同じなら `skipped` です。自分と辻褄の合う digest は、隣のファイルについて何も言いません。
